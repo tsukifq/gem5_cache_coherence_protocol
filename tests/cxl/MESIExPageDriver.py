@@ -1,0 +1,15 @@
+from m5.objects.Process import EmulatedDriver
+from m5.params import Param
+
+
+class MESIExPageDriver(EmulatedDriver):
+    type = "MESIExPageDriver"
+    cxx_header = "cpu/testers/cxl/MESIExPageDriver.hh"
+    cxx_class = "gem5::MESIExPageDriver"
+
+    vaddr = Param.Addr("Guest address for the shared mapping")
+    cxl_base = Param.Addr("Start of the second SE physical page pool")
+    cxl_size = Param.Addr("Size of the second SE physical page pool in bytes")
+    length = Param.Unsigned("Size in bytes of each guest test allocation")
+    placement = Param.String("none", "Array placement: local, cxl, split or numa")
+    probe_schedule = Param.String("", "Test-only functional schedule for /dev/numa")

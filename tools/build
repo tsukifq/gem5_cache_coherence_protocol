@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Build in a private checkout, never in a user's system gem5 installation.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+case "${1:-null}" in
+    null) target=NULL_MESI_Ex ;;
+    riscv) target=RISCV_MESI_Ex ;;
+    native) target=RISCV_MESI_Three_Level ;;
+    *) echo "Usage: ./tools/build [null|riscv|native]" >&2; exit 2 ;;
+esac
+gem5="$root/.build/gem5"
+revision=bae34876780dfb2bc22b9151bfda1d39ee80cfb1
+if [[ ! -e "$gem5" ]]; then
+    git clone --depth 1 --branch v23.1.0.0 https://github.com/gem5/gem5.git "$gem5"
+fi
+if [[ ! -d "$gem5/.git" || $(git -C "$gem5" rev-parse HEAD) != "$revision" ]]; then
+    echo "Expected gem5 v23.1.0.0 ($revision) in $gem5" >&2
+    exit 1
+fi
+if [[ "$target" == RISCV_MESI_Three_Level ]]; then
+    # The stock protocol includes the Two_Level LLC and memory directory.
+    git -C "$gem5" diff --exit-code HEAD -- configs/ruby/MESI_Three_Level.py \
+        'src/mem/ruby/protocol/MESI_Three_Level*' 'src/mem/ruby/protocol/MESI_Two_Level*'
+fi
+
+apply_gem5_patch() {
+    local patch="$root/tools/$1"
+    if ! git -C "$gem5" apply --reverse --check "$patch" 2>/dev/null; then
+        git -C "$gem5" apply --check "$patch"
+        git -C "$gem5" apply "$patch"
+    fi
+}
+# Python 3.13+ no longer shares function locals between exec and eval.
+apply_gem5_patch ruby-imports.patch
+apply_gem5_patch numa-memory.patch
+apply_gem5_patch numa-native.patch
+# Keep the conditional-store request type all the way to MESI_Ex L0.
+apply_gem5_patch mesi-ex-sc.patch
+# Upgrade private checkouts which still have the Ex-only TierRequests hook.
+old_tier_patch() {
+    sed 's/ || defined(PROTOCOL_MESI_Three_Level)//g' "$root/tools/tier-requests.patch"
+}
+if old_tier_patch | git -C "$gem5" apply --reverse --check - 2>/dev/null; then
+    old_tier_patch | git -C "$gem5" apply --reverse -
+fi
+apply_gem5_patch tier-requests.patch
+apply_gem5_patch numa-telemetry.patch
+apply_gem5_patch numa-versions.patch
+apply_gem5_patch numa-buffers.patch
+apply_gem5_patch ruby-xor-index.patch
+apply_gem5_patch ruby-lru-owner.patch
+# Only install the overlay. In particular, do not replace the entire Ruby tree.
+cp ruby/protocol/{Kconfig,RubySlicc_Exports.sm,MESI_Ex*} "$gem5/src/mem/ruby/protocol/"
+cp "build_opts/$target" "$gem5/build_opts/"
+cp configs/ruby/{MESI_Ex,MESI_Ex_NUMA}.py "$gem5/configs/ruby/"
+cp configs/example/{mesi_ex,cxl_mem}.py "$gem5/configs/example/"
+if [[ "$target" == RISCV_* ]]; then
+    # SE must share guest page tables even on hosts without CLONE_VM.
+    apply_gem5_patch linux-clone.patch
+    # Wrong-path LR must never renew another instruction's reservation.
+    apply_gem5_patch riscv-llsc.patch
+    cp configs/example/mesi_ex_cpu.py "$gem5/configs/example/"
+    "$root/tools/build-workload"
+fi
+mkdir -p "$gem5/src/cpu/testers/cxl"
+cp tests/cxl/{MESIExTester.*,MESIExDevice.*,MESIExPageDriver.*,SConscript} "$gem5/src/cpu/testers/cxl/"
+
+export UV_CACHE_DIR="$root/.build/uv-cache"
+if [[ ! -x .build/venv/bin/scons ]] && ! command -v scons >/dev/null; then
+    if ! command -v uv >/dev/null; then
+        echo "Install SCons or uv to bootstrap the local build environment." >&2
+        exit 1
+    fi
+    uv venv --no-project --python 3.11 .build/venv
+    uv pip install --python .build/venv/bin/python 'scons==4.5.2' six 'setuptools<81'
+fi
+if [[ -x .build/venv/bin/scons ]]; then
+    export PATH="$root/.build/venv/bin:$PATH"
+fi
+cd "$gem5"
+exec scons --ignore-style --without-tcmalloc -j"${JOBS:-4}" "build/$target/gem5.debug"

@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MESI_Ex · 双路脏共享实验</title>
+<style>
+:root{--ink:#152e38;--muted:#526874;--line:#d4dfe2;--old:#71859a;--new:#00786c;--more:#aa471b;--bg:#f1f5f5}
+*{box-sizing:border-box}body{color:var(--ink);margin:0;background:var(--bg);font:15px/1.6 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1110px;margin:auto;padding:36px 24px}header,nav,.row,.key,.pills{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,nav,.row{justify-content:space-between}header,footer,.key,small{color:var(--muted);font-size:13px}
+header strong{letter-spacing:.08em}h1{font-size:clamp(26px,4vw,40px);letter-spacing:-.03em;margin:24px 0 6px;line-height:1.3}
+h2{font-size:19px;margin:0 0 6px}p{margin:6px 0 14px;color:var(--muted)}
+section{margin:20px 0;padding:22px;background:white;border:1px solid var(--line);border-radius:15px}
+nav{margin:18px 0}.pills{gap:7px}
+button,select{background:white;border-radius:8px;padding:7px 14px;border:1px solid var(--line);font:inherit;color:inherit;cursor:pointer}
+button:hover,select:hover,button:focus-visible{border-color:var(--new)}button[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:white}
+.key span:before{content:"";background:var(--fill);width:11px;height:11px;display:inline-block;margin-right:5px;border-radius:3px}
+.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.card{padding:15px;background:#f4f7f8;border-radius:10px}
+.card b{display:block;font-size:28px;line-height:1.5}.up{color:var(--more)}.down{color:var(--new)}
+.metric{display:grid;grid-template-columns:1.3fr 1.8fr 1.35fr .8fr;gap:12px;align-items:center;border-top:1px solid #e4ebed;padding:9px 0}
+.val,.diff{text-align:right;white-space:nowrap}.diff{font-weight:650}.bars i{display:block;border-radius:2px;background:var(--old);height:8px}
+.bars i+i{margin-top:4px;background:var(--new)}.write{display:grid;grid-template-columns:72px 1fr 64px;gap:10px;margin:15px 0;align-items:center}
+.strip{height:32px;display:flex;border-radius:4px;overflow:hidden;background:var(--bg)}.strip i{display:block;background:var(--fill)}
+.scroll{overflow-x:auto}table{min-width:580px;width:100%;border-collapse:collapse}th,td{text-align:right;padding:6px 12px 6px 0;border-bottom:1px solid var(--line)}
+th{font-size:13px;color:var(--muted);font-weight:500}td:first-child,th:first-child{text-align:left}
+a{color:var(--new);text-underline-offset:3px}
+@media(max-width:740px){main{padding:22px 12px}section{padding:16px 12px}.cards{grid-template-columns:1fr 1fr;gap:8px}
+.card{padding:11px}.card b{font-size:23px}.metric{grid-template-columns:1fr auto;gap:6px 12px}.bars{grid-row:2;grid-column:1}.val{font-size:14px}.write{grid-template-columns:52px 1fr 52px}
+button,select{padding:6px 9px;font-size:14px}.key{gap:7px}td,th{font-size:13px}}
+</style>
+<main>
+<header><strong>GEM5 v23.1　/　MESI_Ex</strong><span>2 × 4 核 RiscvO3CPU　·　普通 DRAM</span></header>
+<h1>脏共享能减少多少内存写入？</h1>
+<p>对比立即写回和 Owned。两组保留共享读降级、同 Socket 优先 C2C、排他式 LLC 和全映射目录。</p>
+<nav>
+<div id="cases" class="pills" aria-label="切换工作负载"></div>
+<select id="index" aria-label="比较同一组索引下的两种协议"><option value="0">线性索引 · 主实验</option></select>
+</nav>
+<section>
+<div id="cards" class="cards" aria-live="polite"></div>
+<p id="summary"></p>
+<h2>写到两路内存控制器的请求来自哪里？</h2>
+<div class="key"><span style="--fill:#aa5a28">降级即时写回</span><span style="--fill:#00786c">脏主退出，仍有读者</span><span style="--fill:#647c96">LLC 逐出</span></div>
+<div id="writes"></div>
+<div class="scroll"><table>
+<thead><tr><th>方案</th><th>降级写</th><th>脏主退出写</th><th>LLC 逐出写</th><th>写请求合计</th><th>实际写突发</th></tr></thead>
+<tbody id="breakdown"></tbody>
+</table></div>
+<p id="pending"></p>
+<p id="queue"></p>
+<small>按内存控制器接受请求的时刻分类。写请求减去合并次数，等于实际写突发加上队列净增长。退出后未强制清空队列。</small>
+</section>
+<section>
+<div class="row"><h2>访存与双向链路</h2>
+<div class="key"><span style="--fill:#71859a">基线</span><span style="--fill:#00786c">Owned</span>每行独立刻度</div></div>
+<div id="metrics"></div>
+<small>跨路总字节包含控制包、数据与包头。远端读按目的端实际受理的内存读请求计数，不含远端 LLC 命中。</small>
+</section>
+<section>
+<h2>同一索引下的四个工作负载</h2>
+<div class="scroll"><table>
+<thead><tr><th>工作负载</th><th>模拟周期变化</th><th>远端读变化</th><th>DRAM 写突发变化</th><th>链路字节变化</th></tr></thead>
+<tbody id="overview"></tbody>
+</table></div>
+</section>
+<footer>计时仅覆盖程序的工作标记区间。缓存内容在计时结束时保留。本实验未计入强制清空所有脏行的成本。<br>
+<a href="numa-owned.md">实验报告</a>　<a href="numa-owned.csv">逐项数据</a>　<a href="numa-p0-owned.csv">P0 一致性回归</a></footer>
+</main>
+<script>
+const data=__ROWS__, el=id=>document.getElementById(id);
+const names={radix:'Radix',lu:'LU',blackscholes:'Black-Scholes',jacobi:'Jacobi'};
+const fmt=n=>n.toLocaleString('en-US',{maximumFractionDigits:3});
+const change=(x,y)=>x?((y>x?'+':'')+(100*(y-x)/x).toFixed(2)+'%'):(y?'新增 '+fmt(y):'持平');
+const cls=(x,y)=>y>x?'up':y<x?'down':'';
+const metrics=[['cycles','模拟周期'],['remote_reads','远端内存读'],['dram_read_bursts','DRAM 读突发'],['dram_write_bursts','DRAM 写突发'],['link_bytes','跨路总字节'],['link_control','跨路控制包'],['link_data','跨路整行包'],['cross_private_putx','跨路 PUTX'],['cross_c2c','跨路 C2C'],['private_inv','私有层失效']];
+const cols=[['downgrade_writes','#aa5a28'],['owner_writes','#00786c'],['victim_writes','#647c96']];
+const pair=work=>data.filter(r=>r.workload===work&&r.xor_index===Number(el('index').value));
+let current='radix';
+if(data.some(r=>r.xor_index))el('index').add(new Option('XOR 索引 · 独立对照','1'));
+else el('index').hidden=true;
+function draw(){
+ const [a,b]=pair(current);
+ for(const btn of el('cases').children)btn.setAttribute('aria-pressed',btn.value===current);
+ el('cards').innerHTML=['cycles','remote_reads','dram_write_bursts','link_bytes'].map(k=>{
+  const title=metrics.find(m=>m[0]===k)[1];
+  return '<div class="card">'+title+'<b class="'+cls(a[k],b[k])+'">'+change(a[k],b[k])+'</b><small>'+fmt(a[k])+' → '+fmt(b[k])+'</small></div>';
+ }).join('');
+ el('summary').textContent=names[current]+' 的模拟加速比为 '+b.speedup.toFixed(3)+'×。计时区间内有 '+fmt(b.owned_downgrades)+' 次脏行降级，后续 '+fmt(b.owned_forwards)+' 次脏共享读由私有缓存供数，其中 '+fmt(b.owned_cross)+' 次跨路。';
+ const max=Math.max(a.writes,b.writes,1);
+ el('writes').innerHTML=[a,b].map(r=>'<div class="write"><strong>'+(r.owned?'Owned':'基线')+'</strong><div class="strip">'+cols.map(([k,color])=>'<i style="--fill:'+color+';width:'+100*r[k]/max+'%"></i>').join('')+'</div><b class="val">'+fmt(r.writes)+'</b></div>').join('');
+ el('breakdown').innerHTML=[a,b].map(r=>'<tr><td>'+(r.owned?'Owned':'基线')+'</td>'+[...cols.map(c=>c[0]),'writes','dram_write_bursts'].map(k=>'<td>'+fmt(r[k])+'</td>').join('')+'</tr>').join('');
+ el('pending').textContent='计时结束时，工作区仍有 '+fmt(a.arena_unsent_end)+' 行（基线）和 '+fmt(b.arena_unsent_end)+' 行（Owned）的最新字节与最后一次发往内存的版本不同。';
+ el('queue').textContent=[a,b].map(r=>(r.owned?'Owned':'基线')+' 合并 '+fmt(r.write_merges)+' 次，计时段首尾写队列 '+fmt(r.wrq_start)+' → '+fmt(r.wrq_end)+' 项。').join('');
+ el('metrics').innerHTML=metrics.map(([k,title])=>{
+   const x=a[k],y=b[k],m=Math.max(x,y,1);
+   return '<div class="metric"><span>'+title+'</span><div class="bars" aria-hidden="true"><i style="width:'+100*x/m+'%"></i><i style="width:'+100*y/m+'%"></i></div><span class="val">'+fmt(x)+' → '+fmt(y)+'</span><span class="diff '+cls(x,y)+'">'+change(x,y)+'</span></div>';
+ }).join('');
+ el('overview').innerHTML=Object.entries(names).map(([name,title])=>{
+   const [l,r]=pair(name);
+   return '<tr><td>'+title+'</td>'+['cycles','remote_reads','dram_write_bursts','link_bytes'].map(k=>'<td class="'+cls(l[k],r[k])+'">'+change(l[k],r[k])+'</td>').join('')+'</tr>';
+ }).join('');
+}
+for(const [k,v] of Object.entries(names)){
+ const b=document.createElement('button');b.value=k;b.textContent=v;b.onclick=()=>{current=k;draw()};el('cases').append(b);
+}
+el('index').onchange=draw;draw();
+</script>
+</html>

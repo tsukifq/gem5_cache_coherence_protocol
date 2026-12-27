@@ -1,0 +1,14 @@
+case,one_way_cycles,randomized,memory,device_reads,device_writes,bi_attempts,data_replies,clean_replies,retry,retry_pct,bi_during_grant,requests_retried,max_retries,requests_recalled,requests_recalled_twice_or_more,max_recalls,dma_p99_cycles,dma_max_cycles
+fanout,20,False,SimpleMemory,1,1,1,0,1,0,0.0,0,0,0,1,0,1,117,117
+partial,20,False,SimpleMemory,1,3,4,2,1,1,25.0,0,1,1,3,0,1,190,190
+contention-1,1,False,SimpleMemory,1,1,66,6,0,60,90.91,60,1,60,1,1,6,685,685
+contention-20,20,False,SimpleMemory,1,1,6,1,0,5,83.33,5,1,5,1,0,1,348,348
+fixed-1,1,False,SimpleMemory,647,512,35430,3883,45,31502,88.91,28835,620,73,674,503,9,892,931
+random-1,1,True,SimpleMemory,647,512,18843,623,108,18112,96.12,11241,317,102,392,198,5,573,609
+fixed-5,5,False,SimpleMemory,647,512,5990,244,95,5651,94.34,2755,315,32,332,7,2,614,726
+random-5,5,True,SimpleMemory,647,512,5594,249,96,5249,93.83,2571,318,30,339,6,2,611,693
+fixed-20,20,False,SimpleMemory,647,512,2924,232,95,2597,88.82,1024,339,15,327,0,1,927,1036
+random-20,20,True,SimpleMemory,647,512,2888,252,104,2532,87.67,989,338,15,348,8,2,917,992
+fixed-80,80,False,SimpleMemory,647,512,2370,232,95,2043,86.2,671,339,15,327,0,1,2567,2956
+random-80,80,True,SimpleMemory,647,512,2433,226,108,2099,86.27,709,345,15,334,0,1,2591,2881
+dram-20,20,True,MemCtrl,647,512,2887,250,108,2529,87.6,985,348,16,345,13,2,818,1112

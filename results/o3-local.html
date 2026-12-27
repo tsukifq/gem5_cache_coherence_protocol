@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MESI_Ex · O3 多核性能报告</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f7;color:#12283b;font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1120px;margin:auto;padding:40px 24px}header{border-top:4px solid #0f766e;padding-top:17px}
+h1{margin:8px 0;line-height:1.28;font-size:clamp(26px,4vw,38px);letter-spacing:-.045em}
+h2{font-size:20px;margin:0}p{margin:6px 0;color:#486073}.eyebrow{font-size:12px;font-weight:700;color:#15685d;letter-spacing:.14em}
+section{padding:23px 25px;background:white;border-radius:12px;border:1px solid #dae3e7;margin:18px 0}
+.row,nav{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
+nav{gap:4px;background:#f0f4f5;padding:4px;border-radius:9px}
+button,select{font:inherit;font-size:14px;color:inherit;cursor:pointer;border:0;border-radius:6px;padding:5px 11px;background:none}
+select{border:1px solid #bcc9cf}button[aria-pressed=true]{background:#153749;color:white}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:22px 38px;margin:22px 0 15px}
+.plot{min-width:0}h3{margin:0;font-size:16px}.minor{font-size:13px;color:#617484}
+.bars{display:grid;grid-template-columns:32px 1fr 85px;gap:5px 8px;align-items:center;margin:10px 0;font-size:13px}
+.rail{background:#f2f5f6;border-radius:3px;overflow:hidden}.bar{height:14px;min-width:0}.v{text-align:right;font-weight:600}
+.table{overflow:auto}table{width:100%;white-space:nowrap;border-collapse:collapse;font-size:14px;margin:14px 0}
+td,th{padding:8px 10px;text-align:right;border-bottom:1px solid #e2e9ec}
+th{font-size:13px;font-weight:500;color:#4b6172;background:#f5f8f9}td:first-child,th:first-child{text-align:left}
+tr:hover{background:#f4fafb} .accent{color:#08675e;font-weight:650}
+a{color:#146c66}footer{font-size:13px}code{background:#eaf0f1;padding:2px 5px}
+@media(max-width:760px){main{padding:22px 13px}section{padding:16px 14px}.grid{grid-template-columns:1fr}button{padding:4px 6px}}
+@media print{body{background:white}section{break-inside:avoid}nav,select{display:none}}
+</style>
+<main>
+<header>
+<div class="eyebrow">GEM5 v23.1.0.0　/　MESI_Ex　/　LOCAL DDR3</div>
+<h1>乱序多核上的三级缓存与一致性</h1>
+<p>RiscvO3CPU · 1 GHz · 单 Home 全映射目录 · 每核一个 pthread · CXL 关闭</p>
+<p><strong class="accent">24 组校验通过</strong>　主配置下，Black-Scholes 和 LU 的八核加速比分别为 5.95× 和 5.86×。Jacobi 出现超线性加速，基数排序从四核扩至八核只再加速 1.21×。</p>
+</header>
+<section>
+<div class="row"><h2>固定输入，增加核心数</h2><nav id="nav" aria-label="图表指标"></nav></div>
+<p id="caption"></p>
+<div class="grid" id="plots" aria-live="polite"></div>
+<p class="minor" id="guide"></p>
+</section>
+<section>
+<div class="row"><h2>各核数下的缓存行为</h2><select id="which" aria-label="核心数"><option value="1">单核</option><option value="2">2 核</option><option value="4">4 核</option><option selected value="8">8 核</option></select></div>
+<div class="table"><table><thead><tr><th>负载</th><th>耗时 μs</th><th>加速比</th><th>并行效率</th><th>平均 IPC</th><th>L0D 命中率</th><th>L2 命中</th><th>失效</th><th>DRAM KiB</th></tr></thead><tbody id="detail"></tbody></table></div>
+<p class="minor">L2 为排他式末级缓存。失效列统计私有 L1 处理的 INV，独占所有者之间的直接转交另计。IPC 用所有核提交指令之和除以核数及并行区间周期，包含自旋等待。</p>
+</section>
+<section>
+<div class="row"><h2>缓存容量对照</h2><select id="compare" aria-label="容量实验负载"><option value="jacobi">二维 Jacobi</option><option value="radix">基数排序</option></select></div>
+<p>保持输入、核心数、相联度和延迟参数不变，单独增大 L2 容量。Jacobi 的双缓冲占 72 KiB，基数排序的两个数组共 64 KiB。</p>
+<div class="table"><table><thead><tr><th>核心数</th><th>32 KiB 耗时 μs</th><th>128 KiB 耗时 μs</th><th>耗时缩短</th><th>32 KiB 时 DRAM KiB</th><th>128 KiB 时 DRAM KiB</th></tr></thead><tbody id="capacity"></tbody></table></div>
+<p id="finding"></p>
+<p>Jacobi 单核耗时下降 34.1%，八核下降 6.5%。小缓存使单核基线受影响更大，放大了八核加速比。基数排序八核 DRAM 流量下降 58.3%，但执行时间仅下降 0.04%。两个配置中，向独占持有者转发的写请求分别为 2,464 和 2,462 次。</p>
+</section>
+<section>
+<h2>一致性核对</h2>
+<p>24 组均通过程序校验，且相同负载在不同核数与缓存容量下输出相同。主机目录收到 2,620 个失效确认，与私有 L1 处理的 INV 逐组相符。L2 命中数也逐组等于 V 和 VS 状态向私有缓存移动数据的次数。</p>
+<p>三个区间各有一条写回在开始计时之前发出，确认落在计时区间内。重跑时按物理地址核对了下面的 Ruby 轨迹。各时刻以 gem5 tick 记录，当前 1,000 tick 为一个 CPU 周期。</p>
+<div class="table"><table><thead><tr><th>主配置</th><th>物理行地址</th><th>发出 V→Retire</th><th>开始计时</th><th>确认 Retire→I</th></tr></thead>
+<tbody><tr><td>基数排序 · 4 核</td><td>0xeac0</td><td>71,743,000</td><td>71,744,000</td><td>71,757,000</td></tr>
+<tr><td>基数排序 · 8 核</td><td>0xeac0</td><td>74,431,000</td><td>74,432,000</td><td>74,445,000</td></tr>
+<tr><td>Jacobi · 8 核</td><td>0x172c0</td><td>187,592,000</td><td>187,602,000</td><td>187,606,000</td></tr></tbody></table></div>
+</section>
+<section>
+<h2>实验口径</h2>
+<p>主配置每核 L0I 和 L0D 各 4 KiB、私有 L1 为 8 KiB，共享 L2 为 32 KiB。缓存行大小为 64 字节，内存使用 DDR3-1600。模型在 SE 下执行静态 RV64GC 程序，应用了本项目针对 gem5 v23.1 的 LR 非推测执行补丁。</p>
+<p>每项取一次确定性仿真。所有线程就绪后清零统计，从主线程放行到全部计算完成计时，含同步与等待，排除准备输入、创建与回收线程和校验。计时开始时保留缓存状态，结束时不强制写回。DRAM 统计取读写总线字节之和。各组均校验输出，核间比较校验和。</p>
+<p>Black-Scholes 使用 <a href="https://github.com/bamos/parsec-benchmark/blob/2e492f771c6749577fe4e7610d516a9e7f8ad580/pkgs/apps/blackscholes/src/blackscholes.c">PARSEC 的 bs_thread</a> 和前 128 个样本，使用公共线程驱动。其余为本仓库实现的并行算法。采用缩小输入和缓存，适用于比较本模型的变化，未经实机性能标定。</p>
+</section>
+<footer><a href="o3-local.csv">完整 CSV 数据</a>　·　<a href="../tests/benchmarks.py">实验脚本</a>　·　<a href="../README.md">构建与复现</a></footer>
+</main>
+<script id="results" type="application/json">[{"workload":"blackscholes","size":128.0,"rounds":1.0,"cores":1.0,"llc_kib":32.0,"checksum":"8860035795863483594","ticks":2326339000.0,"us":2326.339,"instructions":4596819.0,"mean_ipc":1.976,"l0d_hit_pct":89.896,"l1_hit_pct":86.616,"llc_hits":9240.0,"dirty_evictions":0.0,"writeback_completions":0.0,"invalidations":0.0,"inv_acks":0.0,"owner_reads":0.0,"owner_writes":0.0,"dram_read_bytes":4800.0,"dram_write_bytes":0.0,"speedup":1.0,"efficiency_pct":100.0},{"workload":"blackscholes","size":128.0,"rounds":1.0,"cores":2.0,"llc_kib":32.0,"checksum":"8860035795863483594","ticks":1393033000.0,"us":1393.033,"instructions":4682976.0,"mean_ipc":1.6809,"l0d_hit_pct":87.259,"l1_hit_pct":85.311,"llc_hits":5229.0,"dirty_evictions":0.0,"writeback_completions":0.0,"invalidations":0.0,"inv_acks":0.0,"owner_reads":346.0,"owner_writes":3.0,"dram_read_bytes":499200.0,"dram_write_bytes":0.0,"speedup":1.67,"efficiency_pct":83.5},{"workload":"blackscholes","size":128.0,"rounds":1.0,"cores":4.0,"llc_kib":32.0,"checksum":"8860035795863483594","ticks":756805000.0,"us":756.805,"instructions":4749176.0,"mean_ipc":1.5688,"l0d_hit_pct":87.095,"l1_hit_pct":86.318,"llc_hits":4064.0,"dirty_evictions":0.0,"writeback_completions":0.0,"invalidations":7.0,"inv_acks":7.0,"owner_reads":433.0,"owner_writes":1.0,"dram_read_bytes":531968.0,"dram_write_bytes":0.0,"speedup":3.0739,"efficiency_pct":76.85},{"workload":"blackscholes","size":128.0,"rounds":1.0,"cores":8.0,"llc_kib":32.0,"checksum":"8860035795863483594","ticks":391188000.0,"us":391.188,"instructions":4782023.0,"mean_ipc":1.528,"l0d_hit_pct":87.391,"l1_hit_pct":87.595,"llc_hits":2071.0,"dirty_evictions":0.0,"writeback_completions":0.0,"invalidations":15.0,"inv_acks":15.0,"owner_reads":415.0,"owner_writes":4.0,"dram_read_bytes":562560.0,"dram_write_bytes":2048.0,"speedup":5.9469,"efficiency_pct":74.34},{"workload":"lu","size":64.0,"rounds":1.0,"cores":1.0,"llc_kib":32.0,"checksum":"13768652456958885888","ticks":1006084000.0,"us":1006.084,"instructions":636949.0,"mean_ipc":0.6331,"l0d_hit_pct":95.038,"l1_hit_pct":1.325,"llc_hits":12863.0,"dirty_evictions":11.0,"writeback_completions":11.0,"invalidations":0.0,"inv_acks":0.0,"owner_reads":0.0,"owner_writes":0.0,"dram_read_bytes":832.0,"dram_write_bytes":0.0,"speedup":1.0,"efficiency_pct":100.0},{"workload":"lu","size":64.0,"rounds":1.0,"cores":2.0,"llc_kib":32.0,"checksum":"13768652456958885888","ticks":528634000.0,"us":528.634,"instructions":649139.0,"mean_ipc":0.614,"l0d_hit_pct":94.747,"l1_hit_pct":3.745,"llc_hits":11816.0,"dirty_evictions":95.0,"writeback_completions":95.0,"invalidations":81.0,"inv_acks":81.0,"owner_reads":411.0,"owner_writes":66.0,"dram_read_bytes":28800.0,"dram_write_bytes":27968.0,"speedup":1.9032,"efficiency_pct":95.16},{"workload":"lu","size":64.0,"rounds":1.0,"cores":4.0,"llc_kib":32.0,"checksum":"13768652456958885888","ticks":285033000.0,"us":285.033,"instructions":668856.0,"mean_ipc":0.5866,"l0d_hit_pct":94.386,"l1_hit_pct":6.294,"llc_hits":11814.0,"dirty_evictions":58.0,"writeback_completions":58.0,"invalidations":223.0,"inv_acks":223.0,"owner_reads":430.0,"owner_writes":202.0,"dram_read_bytes":32576.0,"dram_write_bytes":25216.0,"speedup":3.5297,"efficiency_pct":88.24},{"workload":"lu","size":64.0,"rounds":1.0,"cores":8.0,"llc_kib":32.0,"checksum":"13768652456958885888","ticks":171552000.0,"us":171.552,"instructions":724170.0,"mean_ipc":0.5277,"l0d_hit_pct":94.203,"l1_hit_pct":11.683,"llc_hits":10381.0,"dirty_evictions":64.0,"writeback_completions":64.0,"invalidations":488.0,"inv_acks":488.0,"owner_reads":426.0,"owner_writes":461.0,"dram_read_bytes":54208.0,"dram_write_bytes":26688.0,"speedup":5.8646,"efficiency_pct":73.31},{"workload":"radix","size":8192.0,"rounds":1.0,"cores":1.0,"llc_kib":32.0,"checksum":"96084712728013910","ticks":1214003000.0,"us":1214.003,"instructions":1771737.0,"mean_ipc":1.4594,"l0d_hit_pct":84.957,"l1_hit_pct":1.023,"llc_hits":49721.0,"dirty_evictions":4513.0,"writeback_completions":4513.0,"invalidations":0.0,"inv_acks":0.0,"owner_reads":0.0,"owner_writes":0.0,"dram_read_bytes":521664.0,"dram_write_bytes":288448.0,"speedup":1.0,"efficiency_pct":100.0},{"workload":"radix","size":8192.0,"rounds":1.0,"cores":2.0,"llc_kib":32.0,"checksum":"96084712728013910","ticks":653725000.0,"us":653.725,"instructions":1783411.0,"mean_ipc":1.364,"l0d_hit_pct":85.186,"l1_hit_pct":1.309,"llc_hits":49629.0,"dirty_evictions":4518.0,"writeback_completions":4518.0,"invalidations":40.0,"inv_acks":40.0,"owner_reads":174.0,"owner_writes":30.0,"dram_read_bytes":481344.0,"dram_write_bytes":291072.0,"speedup":1.8571,"efficiency_pct":92.85},{"workload":"radix","size":8192.0,"rounds":1.0,"cores":4.0,"llc_kib":32.0,"checksum":"96084712728013910","ticks":387168000.0,"us":387.168,"instructions":1799665.0,"mean_ipc":1.1621,"l0d_hit_pct":86.075,"l1_hit_pct":5.425,"llc_hits":49356.0,"dirty_evictions":2986.0,"writeback_completions":2987.0,"invalidations":122.0,"inv_acks":122.0,"owner_reads":326.0,"owner_writes":91.0,"dram_read_bytes":209856.0,"dram_write_bytes":202176.0,"speedup":3.1356,"efficiency_pct":78.39},{"workload":"radix","size":8192.0,"rounds":1.0,"cores":8.0,"llc_kib":32.0,"checksum":"96084712728013910","ticks":319360000.0,"us":319.36,"instructions":1820337.0,"mean_ipc":0.7125,"l0d_hit_pct":87.394,"l1_hit_pct":2.894,"llc_hits":46995.0,"dirty_evictions":742.0,"writeback_completions":743.0,"invalidations":634.0,"inv_acks":634.0,"owner_reads":647.0,"owner_writes":2464.0,"dram_read_bytes":106944.0,"dram_write_bytes":83136.0,"speedup":3.8014,"efficiency_pct":47.52},{"workload":"jacobi","size":96.0,"rounds":6.0,"cores":1.0,"llc_kib":32.0,"checksum":"1495832309580","ticks":503426000.0,"us":503.426,"instructions":1279397.0,"mean_ipc":2.5414,"l0d_hit_pct":96.465,"l1_hit_pct":0.0,"llc_hits":194.0,"dirty_evictions":3697.0,"writeback_completions":3697.0,"invalidations":0.0,"inv_acks":0.0,"owner_reads":0.0,"owner_writes":0.0,"dram_read_bytes":441408.0,"dram_write_bytes":237568.0,"speedup":1.0,"efficiency_pct":100.0},{"workload":"jacobi","size":96.0,"rounds":6.0,"cores":2.0,"llc_kib":32.0,"checksum":"1495832309580","ticks":264389000.0,"us":264.389,"instructions":1281147.0,"mean_ipc":2.4228,"l0d_hit_pct":96.425,"l1_hit_pct":0.455,"llc_hits":74.0,"dirty_evictions":3541.0,"writeback_completions":3541.0,"invalidations":6.0,"inv_acks":6.0,"owner_reads":98.0,"owner_writes":37.0,"dram_read_bytes":444224.0,"dram_write_bytes":229376.0,"speedup":1.9041,"efficiency_pct":95.21},{"workload":"jacobi","size":96.0,"rounds":6.0,"cores":4.0,"llc_kib":32.0,"checksum":"1495832309580","ticks":135915000.0,"us":135.915,"instructions":1295906.0,"mean_ipc":2.3837,"l0d_hit_pct":96.528,"l1_hit_pct":0.384,"llc_hits":1421.0,"dirty_evictions":3034.0,"writeback_completions":3034.0,"invalidations":21.0,"inv_acks":21.0,"owner_reads":159.0,"owner_writes":110.0,"dram_read_bytes":322432.0,"dram_write_bytes":199936.0,"speedup":3.704,"efficiency_pct":92.6},{"workload":"jacobi","size":96.0,"rounds":6.0,"cores":8.0,"llc_kib":32.0,"checksum":"1495832309580","ticks":56956000.0,"us":56.956,"instructions":1294198.0,"mean_ipc":2.8403,"l0d_hit_pct":96.826,"l1_hit_pct":32.437,"llc_hits":3464.0,"dirty_evictions":175.0,"writeback_completions":176.0,"invalidations":75.0,"inv_acks":75.0,"owner_reads":317.0,"owner_writes":235.0,"dram_read_bytes":85760.0,"dram_write_bytes":26112.0,"speedup":8.8389,"efficiency_pct":110.49},{"workload":"radix","size":8192.0,"rounds":1.0,"cores":1.0,"llc_kib":128.0,"checksum":"96084712728013910","ticks":1020182000.0,"us":1020.182,"instructions":1771737.0,"mean_ipc":1.7367,"l0d_hit_pct":85.471,"l1_hit_pct":1.045,"llc_hits":57922.0,"dirty_evictions":0.0,"writeback_completions":0.0,"invalidations":0.0,"inv_acks":0.0,"owner_reads":0.0,"owner_writes":0.0,"dram_read_bytes":704.0,"dram_write_bytes":0.0,"speedup":1.0,"efficiency_pct":100.0},{"workload":"radix","size":8192.0,"rounds":1.0,"cores":2.0,"llc_kib":128.0,"checksum":"96084712728013910","ticks":559030000.0,"us":559.03,"instructions":1780484.0,"mean_ipc":1.5925,"l0d_hit_pct":85.535,"l1_hit_pct":1.459,"llc_hits":57372.0,"dirty_evictions":0.0,"writeback_completions":0.0,"invalidations":40.0,"inv_acks":40.0,"owner_reads":166.0,"owner_writes":30.0,"dram_read_bytes":1088.0,"dram_write_bytes":0.0,"speedup":1.8249,"efficiency_pct":91.25},{"workload":"radix","size":8192.0,"rounds":1.0,"cores":4.0,"llc_kib":128.0,"checksum":"96084712728013910","ticks":372410000.0,"us":372.41,"instructions":1793051.0,"mean_ipc":1.2037,"l0d_hit_pct":86.069,"l1_hit_pct":5.372,"llc_hits":53771.0,"dirty_evictions":0.0,"writeback_completions":0.0,"invalidations":126.0,"inv_acks":126.0,"owner_reads":334.0,"owner_writes":87.0,"dram_read_bytes":14464.0,"dram_write_bytes":9984.0,"speedup":2.7394,"efficiency_pct":68.49},{"workload":"radix","size":8192.0,"rounds":1.0,"cores":8.0,"llc_kib":128.0,"checksum":"96084712728013910","ticks":319231000.0,"us":319.231,"instructions":1818844.0,"mean_ipc":0.7122,"l0d_hit_pct":87.363,"l1_hit_pct":2.905,"llc_hits":48355.0,"dirty_evictions":2.0,"writeback_completions":2.0,"invalidations":638.0,"inv_acks":638.0,"owner_reads":647.0,"owner_writes":2462.0,"dram_read_bytes":44224.0,"dram_write_bytes":35072.0,"speedup":3.1957,"efficiency_pct":39.95},{"workload":"jacobi","size":96.0,"rounds":6.0,"cores":1.0,"llc_kib":128.0,"checksum":"1495832309580","ticks":331574000.0,"us":331.574,"instructions":1279397.0,"mean_ipc":3.8586,"l0d_hit_pct":96.967,"l1_hit_pct":0.0,"llc_hits":7044.0,"dirty_evictions":0.0,"writeback_completions":0.0,"invalidations":0.0,"inv_acks":0.0,"owner_reads":0.0,"owner_writes":0.0,"dram_read_bytes":640.0,"dram_write_bytes":0.0,"speedup":1.0,"efficiency_pct":100.0},{"workload":"jacobi","size":96.0,"rounds":6.0,"cores":2.0,"llc_kib":128.0,"checksum":"1495832309580","ticks":172985000.0,"us":172.985,"instructions":1280282.0,"mean_ipc":3.7006,"l0d_hit_pct":96.879,"l1_hit_pct":0.4,"llc_hits":6922.0,"dirty_evictions":0.0,"writeback_completions":0.0,"invalidations":6.0,"inv_acks":6.0,"owner_reads":99.0,"owner_writes":38.0,"dram_read_bytes":10560.0,"dram_write_bytes":0.0,"speedup":1.9168,"efficiency_pct":95.84},{"workload":"jacobi","size":96.0,"rounds":6.0,"cores":4.0,"llc_kib":128.0,"checksum":"1495832309580","ticks":92814000.0,"us":92.814,"instructions":1284640.0,"mean_ipc":3.4603,"l0d_hit_pct":96.73,"l1_hit_pct":0.397,"llc_hits":6946.0,"dirty_evictions":0.0,"writeback_completions":0.0,"invalidations":25.0,"inv_acks":25.0,"owner_reads":160.0,"owner_writes":108.0,"dram_read_bytes":17216.0,"dram_write_bytes":3776.0,"speedup":3.5725,"efficiency_pct":89.31},{"workload":"jacobi","size":96.0,"rounds":6.0,"cores":8.0,"llc_kib":128.0,"checksum":"1495832309580","ticks":53227000.0,"us":53.227,"instructions":1291225.0,"mean_ipc":3.0324,"l0d_hit_pct":96.848,"l1_hit_pct":32.448,"llc_hits":4279.0,"dirty_evictions":0.0,"writeback_completions":0.0,"invalidations":73.0,"inv_acks":73.0,"owner_reads":323.0,"owner_writes":237.0,"dram_read_bytes":34176.0,"dram_write_bytes":16448.0,"speedup":6.2294,"efficiency_pct":77.87}]</script>
+<script>
+const rows=JSON.parse(document.getElementById('results').textContent);
+const $=id=>document.getElementById(id);
+const workloads={blackscholes:['Black-Scholes','128 份输入 × 100 轮','#117669'],lu:['LU 分解','64 × 64 双精度矩阵','#3263a1'],radix:['基数排序','8,192 个 32 位整数','#b06522'],jacobi:['二维 Jacobi','96 × 96 网格 · 6 步','#79569f']};
+const series=(key,llc=32)=>rows.filter(d=>d.workload===key && d.llc_kib===llc).sort((a,b)=>a.cores-b.cores);
+const num=(n,k=0)=>n.toLocaleString('en-US',{minimumFractionDigits:k,maximumFractionDigits:k});
+const dram=d=>(d.dram_read_bytes+d.dram_write_bytes)/1024;
+const metrics=[
+ ['加速比',d=>d.speedup,v=>num(v,2)+'×','同一负载单核耗时除以当前耗时。各图量程相同，8 核理想线性加速比为 8×。'],
+ ['耗时',d=>d.us,v=>num(v,2),'单位为模拟微秒，越短越快。各图使用相同量程。'],
+ ['DRAM 流量',dram,v=>num(v,1),'单位为 KiB，各图使用相同量程。多核时总私有缓存容量也随之增加。'],
+ ['失效次数',d=>d.invalidations,v=>num(v),'仅计私有缓存 INV。为便于观察负载间的差异，各图单独取最大值。']
+];
+function draw(index){
+ const [label,val,format,description]=metrics[index];
+ $('nav').innerHTML=metrics.map(([m],j)=>'<button aria-pressed="'+(index===j)+'" data-index="'+j+'">'+m+'</button>').join('');
+ $('caption').textContent=description;
+ const scale=Math.max(...rows.filter(d=>d.llc_kib===32).map(val));
+ $('plots').innerHTML=Object.entries(workloads).map(([id,[name,caption,color]])=>{
+ const s=series(id);const max=index===3?Math.max(1,...s.map(val)):scale;
+ return '<div class="plot"><div class="row"><h3>'+name+'</h3><span class="minor">'+caption+'</span></div><div class="bars">'+s.map(d=>'<span>'+d.cores+' 核</span><div class="rail"><div class="bar" style="background:'+color+';width:'+100*val(d)/max+'%"></div></div><span class="v">'+format(val(d))+'</span>').join('')+'</div></div>';
+ }).join('');
+ $('guide').textContent='主配置 · 32 KiB 共享 L2 · 所有线程的工作量之和固定';
+}
+function table(id,arr){$(id).innerHTML=arr.map(row=>'<tr>'+row.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')}
+function detail(){
+ const r=rows.filter(d=>d.cores===Number($('which').value)&&d.llc_kib===32);
+ table('detail',r.map(d=>[workloads[d.workload][0],num(d.us,3),num(d.speedup,2)+'×',num(d.efficiency_pct,1)+'%',num(d.mean_ipc,2),num(d.l0d_hit_pct,1)+'%',num(d.llc_hits),num(d.invalidations),num(dram(d),1)]))
+}
+$('nav').onclick=e=>{if(e.target.dataset.index)draw(+e.target.dataset.index)};
+$('which').onchange=detail;draw(0);detail();
+function compare(){
+const key=$('compare').value,small=series(key),large=series(key,128);
+const delta=i=>100*(1-large[i].ticks/small[i].ticks);
+table('capacity',small.map((d,i)=>[d.cores,num(d.us,3),num(large[i].us,3),num(delta(i),1)+'%',num(dram(d),1),num(dram(large[i]),1)]));
+$('finding').textContent='同一输入的八核加速比从 '+num(small[3].speedup,2)+'× 变为 '+num(large[3].speedup,2)+'×，两者使用各自的单核基线。耗时缩短为负值时，扩大缓存后更慢。';
+}
+$('compare').onchange=compare;compare();
+</script>
+</html>

@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LRU 与脏共享交接 · 双路 MESI_Ex</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#153045;--faint:#53687a;--rule:#dae2e7;--sea:#006f63}
+body{margin:0;background:#f5f7f9;color:var(--ink);font:15px/1.55 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1160px;margin:auto;padding:30px 24px}
+header,nav,.flex,.legend,.guide{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center}
+header,.kicker{font-weight:650;color:var(--sea);letter-spacing:.05em;font-size:13px}
+p,small,footer{color:var(--faint)}h1{font-size:clamp(25px,4vw,40px);margin:18px 0 2px;letter-spacing:-.04em}
+p{margin:5px 0 13px}h2{font-size:20px;margin:0 0 5px}header,nav{margin-bottom:17px}
+section{background:white;border:1px solid var(--rule);border-radius:14px;padding:22px;margin:14px 0}
+button,select{font:inherit;background:white;border:1px solid #adbeca;padding:6px 12px;border-radius:8px;color:var(--ink);cursor:pointer}
+button[aria-pressed=true]{background:var(--ink);color:white;border-color:var(--ink)}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(205px,1fr));gap:12px;margin:12px 0}
+.cards div{padding:14px;background:#f4f7f9;border-radius:9px}
+.cards b{display:block;font-size:26px;letter-spacing:-.03em}
+.pos{color:#ab461f}.neg{color:var(--sea)}
+.scroll{overflow-x:auto}table{border-collapse:collapse;min-width:100%;white-space:nowrap}
+th,td{text-align:right;padding:9px 12px;border-bottom:1px solid var(--rule);font-size:14px}
+th{font-size:13px;color:var(--faint);font-weight:600}td:first-child,th:first-child{text-align:left;padding-left:4px}
+tr.new{background:#e6f5f1;font-weight:650}small{display:block;font-size:13px}
+a{color:var(--sea);text-underline-offset:3px}
+.legend{justify-content:flex-start;margin:16px 0}.legend span:before{content:"";display:inline-block;width:11px;height:11px;background:var(--color);margin-right:6px}
+.metric{display:grid;grid-template-columns:132px 1fr minmax(330px,auto);align-items:center;gap:14px;padding:10px 0;border-bottom:1px solid var(--rule)}
+.metric i{display:block;height:6px;margin:2px 0;border-radius:2px}.val{text-align:right}
+#annotation{font-size:16px;margin-top:14px}.hint{margin:12px 0 0}
+.strip{display:flex;height:15px;overflow:hidden;border-radius:5px;margin:8px 0}
+.guide{justify-content:flex-start;gap:18px}.guide b{font-size:20px}
+@media(max-width:740px){main{padding:15px}section{padding:15px}.metric{grid-template-columns:auto 1fr;gap:5px}.bars{grid-row:2;grid-column:1/-1}.val{font-size:12px}.cards{grid-template-columns:repeat(2,1fr)}.cards div{padding:8px}.cards b{font-size:21px}.cards small{font-size:11px}.flex{gap:6px}button{padding:6px}}
+</style>
+<main>
+<header><span>GEM5 v23.1　/　MESI_Ex</span><span>双路 8 核 RiscvO3CPU　·　普通 DRAM</span></header>
+<h1>候选核应该接管写回责任吗？</h1>
+<p>对比四种 Owned 逐出策略。LRU 策略允许每轮脏共享接管一次，若候选行是满组中的下一条替换行，候选核会拒绝。</p>
+<nav><div class="flex" id="cases"></div>
+<div class="flex"><select id="index" aria-label="索引方式"><option value="0">线性索引</option></select>
+<label>LRU 相对 <select id="base"><option value="2">读者数筛选</option><option value="1">无条件迁移</option><option value="0">不迁移</option></select></label></div></nav>
+<section>
+<div class="kicker" id="caption"></div>
+<div class="cards" id="cards" aria-live="polite"></div>
+<div class="scroll"><table><thead><tr><th>策略</th><th>模拟周期</th><th>远端读</th><th>受理写请求</th><th>DRAM 写突发</th><th>跨路字节</th><th>重复接管</th><th>原 TBE 平均周期</th></tr></thead><tbody id="numbers"></tbody></table></div>
+<p id="annotation"></p>
+<small>周期越低，模拟程序越快。重复接管按计时区间内同一脏共享阶段的第二次及以后成功确认计数。</small>
+</section>
+<section>
+<h2>候选核如何响应</h2>
+<div id="strip" class="strip"></div><div id="flow" class="guide"></div>
+<p id="cost" class="hint"></p>
+<div class="scroll"><table><thead><tr><th>策略</th><th>发起</th><th>探测</th><th>跨路探测</th><th>成功</th><th>改选</th><th>回退写回</th><th>全部已退出</th><th>历史位写回</th></tr></thead><tbody id="steps"></tbody></table></div>
+<small class="hint">原始 PUTX 在决策之前发出。每次探测与回复各占 8 B，冷拒绝标识复用原有应答字段。候选核已退出时，目录排除该副本。冷拒绝时仍保留其读权限。</small>
+</section>
+<section><h2>缓存与跨路通信</h2>
+<div id="legend" class="legend"></div><div id="metrics"></div>
+<small class="hint">每行独立刻度，由上到下对应四种策略。远端读按物理内存控制器受理的请求计数，跨路 C2C 不计入远端内存读。</small></section>
+<section><h2>写入在何时到达 DRAM</h2>
+<div class="scroll"><table><thead><tr><th>策略</th><th>Owner 写回</th><th>LLC 逐出写</th><th>合并</th><th>队列初 → 末</th><th>写突发</th><th>工作区未送后端行</th></tr></thead><tbody id="writes"></tbody></table></div>
+<small class="hint">受理写请求减去合并数，等于实际写突发加队列净增长。计时结束不强制刷缓存，写入可能延后。</small></section>
+<section id="sensitivity" hidden>
+<h2>线性 LU 单独对照</h2><p>放开读者数限制，每轮最多迁移一次，Home 固定 2 周期。关闭否决的一组仍支付 2 周期候选延迟。</p>
+<div class="scroll"><table><thead><tr><th>候选处理</th><th>成功</th><th>冷拒绝</th><th>模拟周期</th><th>写请求</th><th>写突发</th><th>跨路字节</th></tr></thead><tbody id="extra"></tbody></table></div>
+</section>
+<footer>固定数据集与物理映射。四组对照均未开启 CXL。<br><a href="numa-lru.md">实验报告</a>　<a href="numa-lru.csv">原始数据</a>　<a href="numa-p0-lru.csv">P0 回归</a>　<a href="numa-lru-cxl.md">CXL 共存验证</a></footer>
+</main>
+<script>
+const data=__ROWS__, details=__DETAILS__;
+const $=id=>document.getElementById(id);
+const cases={lu:"LU",radix:"Radix",jacobi:"Jacobi",blackscholes:"Black-Scholes"};
+const names=["不迁移","无条件迁移","读者数筛选","LRU 筛选"];
+const colors=["#7990a6","#bc682a","#7066a0","#007769"];
+const fmt=v=>v.toLocaleString("en-US",{maximumFractionDigits:3});
+const diff=(a,b)=>a?((b>a?"+":"")+((b-a)/a*100).toFixed(3)+"%"):(b?"新增 "+fmt(b):"持平");
+const tr=(cells,sel=false)=>'<tr'+(sel?' class="new"':'')+'>'+cells.map(x=>'<td>'+x+'</td>').join('')+'</tr>';
+let current="lu";
+if(data.some(r=>r.xor_index))$("index").add(new Option("XOR 索引","1"));else $("index").hidden=true;
+const cards=[["cycles","模拟 CPU 周期"],["remote_reads","远端内存读"],["dram_write_bursts","DRAM 写突发"],["link_bytes","跨路总字节"]];
+const series=[["reads","内存读请求"],["dram_read_bursts","DRAM 读突发"],["cross_c2c","跨路 C2C"],["cross_private_putx","跨路 PUTX"],["private_inv","私有层失效"],["link_control","跨路控制包"],["link_data","跨路整行包"],["handshake_cross_bytes","跨路握手字节"]];
+$("legend").innerHTML=names.map((v,i)=>'<span style="--color:'+colors[i]+'">'+v+'</span>').join("");
+function draw(){
+ const idx=Number($("index").value),b=Number($("base").value);
+ const group=data.filter(t=>t.workload===current&&t.xor_index===idx);
+ const [a,m,s,l]=group,ref=group[b];
+ for(const btn of $("cases").children)btn.setAttribute("aria-pressed",btn.value===current);
+ $("caption").textContent=cases[current]+"　/　"+(idx?"XOR":"线性")+"索引　/　"+names[b]+" → LRU 筛选";
+ $("cards").innerHTML=cards.map(([key,title])=>'<div>'+title+'<b class="'+(ref[key]<l[key]?"pos":ref[key]>l[key]?"neg":"")+'">'+diff(ref[key],l[key])+'</b><small>'+fmt(ref[key])+' → '+fmt(l[key])+'</small></div>').join("");
+ $("numbers").innerHTML=group.map((r,i)=>tr([names[i],...[r.cycles,r.remote_reads,r.writes,r.dram_write_bursts,r.link_bytes,r.repeated,r.owner_tbe_cycles].map(fmt)],i===3)).join("");
+ $("annotation").textContent=cases[current]+" 的重复接管从无条件迁移的 "+fmt(m.repeated)+" 次变为 LRU 策略的 "+fmt(l.repeated)+" 次。相对读者数筛选，写突发变化 "+diff(s.dram_write_bursts,l.dram_write_bursts)+"，模拟周期变化 "+diff(s.cycles,l.cycles)+"。";
+ const branch=[["接管成功",l.migration_accepted,colors[3]],["冷拒绝",l.migration_cold,colors[1]],["已退出",l.migration_rejected,colors[0]]];
+ $("strip").innerHTML=branch.map(([t,v,c])=>'<i style="background:'+c+';width:'+100*v/Math.max(1,l.migration_attempts)+'%"></i>').join("");
+ $("flow").innerHTML=branch.map(([t,v,c])=>'<span style="color:'+c+'">'+t+' <b>'+fmt(v)+'</b></span>').join("");
+ $("cost").textContent="Home 决策 "+fmt(l.decision_count)+" 次，累计 "+fmt(l.decision_total_cycles)+" 周期。候选核探测 "+fmt(l.migration_attempts)+" 次，累计增加 "+fmt(l.candidate_total_cycles)+" 周期。不同地址的处理可以重叠。";
+ $("steps").innerHTML=group.map((r,i)=>tr([names[i],...[r.migration_started,r.migration_attempts,r.migration_cross_attempts,r.migration_accepted,r.migration_retries,r.migration_fallback,r.migration_kept,r.decision_history].map(fmt)],i===3)).join("");
+ $("writes").innerHTML=group.map((r,i)=>tr([names[i],...[r.owner_writes,r.victim_writes,r.write_merges].map(fmt),fmt(r.wrq_start)+" → "+fmt(r.wrq_end),fmt(r.dram_write_bursts),fmt(r.arena_unsent_end)],i===3)).join("");
+ $("metrics").innerHTML=series.map(([key,title])=>{
+   const values=group.map(r=>r[key]),max=Math.max(1,...values);
+   return '<div class="metric"><span>'+title+'</span><div class="bars">'+values.map((v,i)=>'<i style="width:'+v/max*100+'%;background:'+colors[i]+'"></i>').join("")+'</div><span class="val">'+values.map(fmt).join(" / ")+'</span></div>';
+ }).join("");
+ $("sensitivity").hidden=!(details.length&&current==="lu"&&!idx);
+}
+$("extra").innerHTML=[...details].sort((a,b)=>b.ignore_veto-a.ignore_veto||a.lru_latency-b.lru_latency).map(r=>tr([(r.ignore_veto?"关闭否决":"LRU")+" · "+r.lru_latency+" 周期",...[r.migration_accepted,r.migration_cold,r.cycles,r.writes,r.dram_write_bursts,r.link_bytes].map(fmt)],r.policy==="lru")).join("");
+for(const [k,n] of Object.entries(cases)){
+ const b=document.createElement("button");b.value=k;b.textContent=n;b.onclick=()=>{current=k;draw()};$("cases").append(b);
+}
+$("index").onchange=$("base").onchange=draw;draw();
+</script></html>

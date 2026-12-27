@@ -1,0 +1,6 @@
+case,rounds,link,downgrade,c2c,cycles,accesses,writes,probes,markers,direct_pairs,read_fail,conflict_fail,other_fail,same_line_fail,guarded,progress,retries,max_retry,read_max_cycles,tickets,ticket_retries,ticket_max,ticket_max_cycles,downgrade_E,downgrade_M,raced,cross_probes,inv,acks
+control,4,20,0,1,202828,10117,2017,24172,109,64,64,64,25,64,32,256,50,1,158,64,81,11,4729,0,0,0,0,2637,2637
+downgrade,4,20,1,1,207705,9517,2106,24532,109,64,0,64,0,64,32,256,0,0,128,64,89,12,6542,116,1516,0,1414,2614,2614
+slow-control,16,60,0,1,796420,40116,7324,79180,0,256,256,256,22,256,128,1024,128,1,280,256,308,31,34921,0,0,0,0,9143,9143
+slow,16,60,1,1,789285,39279,7602,83716,0,256,0,256,0,256,128,1024,0,0,284,256,315,38,48194,114,5127,0,4720,9152,9152
+pressure,4,1,1,0,175822,9636,2050,28948,0,64,0,64,0,64,32,256,0,0,73,64,108,14,2751,115,1401,26,1362,2696,2696

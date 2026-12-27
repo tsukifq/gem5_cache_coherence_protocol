@@ -1,0 +1,26 @@
+cycle,pa,machine,id,event,transition,detail
+638529,0x4000180,VERSION,1,Load_Linked,,ok=1 value=0
+638548,0x4000180,Seq,1,Begin,,Store_Conditional
+638551,0x4000180,L1Cache,1,Store,S>SM,
+638592,0x4000180,L2Cache,1,DirtyOwner,Downgrade>GrantOwned,owner=0
+638595,0x4000180,L2Cache,1,Installed,GrantOwned>Owned,
+638595,0x4000180,L2Cache,1,Decide,Owned>Deciding,check=0:0:1
+638595,0x4000180,L2Cache,1,GetS,Deciding>Deciding,
+638597,0x4000180,L2Cache,1,Migrate,Deciding>Migrating,move=0:1
+638620,0x4000180,L2Cache,1,GetX,Migrating>Migrating,
+638664,0x4000180,L2Cache,1,GetS,Migrating>Migrating,
+638666,0x4000180,L1Cache,1,Adopt,SM>SM,
+638678,0x4000180,L2Cache,1,GetS,Migrating>Migrating,
+638735,0x4000180,L2Cache,1,Adopted,Migrating>Owned,new=1
+638735,0x4000180,L2Cache,1,ForwardShared,Owned>OwnedFwd,req=5
+638804,0x4000180,L1Cache,1,ReadShared,SM>SM,
+638873,0x4000180,L1Cache,5,DataS_fromL1,IS>S,
+638875,0x4000180,VERSION,5,Load_Linked,,ok=1 value=0
+638880,0x4000180,L2Cache,1,Installed,OwnedFwd>Owned,
+638880,0x4000180,L2Cache,1,PutStale,Owned>Owned,stale=0
+638880,0x4000180,L2Cache,1,OwnedHasCopy,Owned>OwnedUpgrade,req=1
+638892,0x4000180,L1Cache,5,Inv,SS>I,
+638900,0x4000180,L2Cache,1,LocalLastUpgrade,OwnedUpgrade>Grant,ack=5
+638949,0x4000180,L1Cache,0,WB_Ack,SINK_WB_ACK>I,
+638969,0x4000180,L1Cache,1,Ack_all,SM>M,
+638971,0x4000180,VERSION,1,Store_Conditional,,ok=1 value=1

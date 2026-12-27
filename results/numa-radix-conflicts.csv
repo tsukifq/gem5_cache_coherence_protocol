@@ -1,0 +1,4 @@
+policy,radix_remote_stores,radix_remote_reuses,radix_linear_conflicts,radix_xor_conflicts,radix_active_conflicts,radix_roundtrips,radix_packet_roundtrips,radix_conflict_roundtrips,radix_first16_linear_sets,radix_first16_xor_sets,radix_first16_active_sets,radix_bucket_sets,radix_first128_active_sets,radix_example
+baseline,32512,30239,19912,0,19912,19928,19928,19911,1,16,1,28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28,1,core=0 pass=0 set=28 ST=0x4000700@91603 evict=91743 put=91772 ack=91801 request=92479 grant=92563 data=92592 ST=0x4000704@92594
+xor,32512,30239,26244,0,0,0,0,0,1,16,16,11 28 29 30 31 24 25 26 27 20 21 22 23 16 17 18,16,
+extra,32512,30239,26229,0,0,0,0,0,1,16,16,11 28 29 30 31 24 25 26 27 20 21 22 23 16 17 18,16,

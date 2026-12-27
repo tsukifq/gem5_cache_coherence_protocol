@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>双路 MESI_Ex · 远端脏行往返</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#172f38;--muted:#526a74;--base:#688092;--opt:#007969;--rust:#ad481c;--line:#d5dfe2}
+body{background:#f3f6f6;color:var(--ink);font:15px/1.6 system-ui,sans-serif;font-variant-numeric:tabular-nums;margin:auto}
+main{max-width:1050px;margin:auto;padding:36px 22px}
+a{color:var(--opt);text-underline-offset:3px}
+h1{font-size:clamp(28px,4vw,40px);line-height:1.2;margin:20px 0 10px}
+h2{margin:0;font-size:20px}
+p{margin:8px 0;color:var(--muted)}
+header,.actions,.legend{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
+header{font-size:13px;color:var(--muted)}
+header strong{letter-spacing:.08em}
+section{background:white;border:1px solid var(--line);border-radius:14px;padding:22px 24px;margin-top:20px}
+button,select{font:inherit;padding:7px 12px;border:1px solid var(--line);border-radius:8px;color:var(--ink);background:white;cursor:pointer}
+button[aria-pressed=true]{background:var(--ink);color:white;border-color:var(--ink)}
+button:hover,select:hover{border-color:var(--ink)}
+nav{display:flex;gap:6px;flex-wrap:wrap}
+.legend{justify-content:flex-start;font-size:13px;color:var(--muted);margin:16px 0}
+.legend b{display:inline-block;width:12px;height:10px;background:var(--base);border-radius:2px;margin-right:5px}
+.legend b.opt,.bars i+i{background:var(--opt)}
+.stat,.sets{display:grid;grid-template-columns:1.4fr 2fr 1.55fr .75fr;align-items:center;gap:16px;padding:9px 0;border-top:1px solid #e3eaec}
+.bars i{display:block;background:var(--base);height:8px;border-radius:2px}
+.bars i+i{margin-top:4px}
+.value,.delta{text-align:right;white-space:nowrap}
+.value{font-size:14px}
+.delta{font-weight:650}
+.up{color:var(--rust)}.down{color:var(--opt)}
+.sub{font-size:13px;color:var(--muted);margin:24px 0 7px;font-weight:600}
+.sets{grid-template-columns:92px repeat(16,1fr);gap:5px;font-size:13px}
+.sets span{border-radius:4px;padding:6px 0;text-align:center;font-weight:600;background:#e4edf3}
+.sets.alt span{color:var(--opt);background:#d8f1ec}
+#note{font-size:14px;margin-top:18px}
+footer{color:var(--muted);font-size:13px;padding:18px 0}
+@media(max-width:740px){
+ main{padding:22px 12px}section{padding:17px 14px}.stat{grid-template-columns:1fr auto;gap:6px 12px}
+ .bars{grid-column:1;grid-row:2}.delta{grid-column:2;grid-row:2}.value{font-size:13px}
+ .sets{grid-template-columns:repeat(8,1fr)}.sets strong{grid-column:1/-1}
+ button,select{font-size:14px;padding:6px 9px}
+}
+</style>
+<main>
+<header><strong>GEM5 v23.1 · MESI_Ex</strong><span>双路 × 4 核 RiscvO3CPU　/　普通 DRAM</span></header>
+<h1>远端脏行为什么会回到原核？</h1>
+<p>固定共享读降级、同路优先 C2C、全映射目录和排他式 LLC。切换工作负载，比较私有统一 L1 使用线性索引和 XOR 索引时的变化。</p>
+<section>
+<div class="actions"><nav id="work" aria-label="工作负载"></nav>
+<select id="mode" aria-label="索引延迟假设"><option value="xor">XOR · 延迟不变</option></select></div>
+<div class="legend"><span><b></b>线性基线</span><span><b class="opt"></b>所选 XOR 方案</span>每行独立刻度，变化率相对线性基线</div>
+<div id="stats" aria-live="polite"></div>
+<p id="note"></p>
+</section>
+<section>
+<h2>Radix 的 16 个桶落在哪些缓存组？</h2>
+<p>第一趟，核 0 向 16 个相距 2 KiB 的桶写入。下方按桶编号顺序显示物理组号。L1 有 32 组，每组容纳 4 行。</p>
+<div id="sets"></div>
+<p id="detail"></p>
+<p>“同轮再写”只看同一核、同一轮、同一远端输出行的连续两次写。其他核接手、轮次切换、栈和同步变量都不计入该子集。</p>
+</section>
+<footer>计时区间按程序工作标记划分。跨路总字节包含双向控制、数据和包头。内存控制器受理请求与 DRAM 命令分别计数。额外一拍只加在 L0 发往 L1 的请求和应答上。<br>
+<a href="numa-migration.md">阅读报告</a>　<a href="numa-migration.csv">下载逐项指标</a>　<a href="numa-radix-conflicts.csv">下载 Radix 明细</a></footer>
+</main>
+<script>
+const rows=__ROWS__, scatter=__RADIX__;
+const el=id=>document.getElementById(id), fmt=n=>n.toLocaleString('en-US',{maximumFractionDigits:3});
+const names={radix:'Radix',lu:'LU',blackscholes:'Black-Scholes',jacobi:'Jacobi'};
+const groups=[
+ ['模拟 CPU 与跨路链路',[['cycles','运行周期'],['link_bytes','跨路总字节'],['cross_putx','跨路 PUTX'],['cross_c2c','跨路 C2C 数据包'],['cross_shared','其中共享读供数']]],
+ ['脏行与排他式 LLC',[['last_owner_dirty','脏独占副本写入 LLC'],['roundtrip_complete','原核取回并收数'],['roundtrip_getx','其中原核 GetX'],['roundtrip_bytes','往返数据包字节'],['remote_victim_hits','远端 LLC 命中']]],
+ ['内存控制器与 DRAM',[['remote_reads','远端读请求'],['remote_writer_fill','其中写者补读'],['writes','两路写请求'],['downgrade_writes','其中共享读降级写'],['dram_read_bursts','两路 DRAM 读突发'],['dram_write_bursts','两路 DRAM 写突发']]]
+];
+let active='radix';
+const hasExtra=rows.some(r=>r.policy==='extra');
+if(hasExtra)el('mode').add(new Option('XOR · 额外一拍','extra'));
+else el('mode').hidden=true;
+function stat(label,x,y){
+ const max=Math.max(x,y,1);
+ const delta=x?((y-x)*100/x):0;
+ const change=x?(delta>0?'+':'')+delta.toFixed(2)+'%':(y?'新增 '+fmt(y):'持平');
+ return '<div class="stat"><span>'+label+'</span><div class="bars" aria-hidden="true"><i style="width:'+x/max*100+'%"></i><i style="width:'+y/max*100+'%"></i></div><span class="value">'+fmt(x)+' → '+fmt(y)+'</span><span class="delta '+(y>x?'up':y<x?'down':'')+'">'+change+'</span></div>';
+}
+function draw(){
+ const mode=el('mode').value;
+ for(const button of el('work').children)button.setAttribute('aria-pressed',button.value===active);
+ const data=p=>rows.find(r=>r.workload===active&&r.policy===p), a=data('baseline'), b=data(mode);
+ el('stats').innerHTML=groups.map(([group,metrics])=>'<div class="sub">'+group+'</div>'+metrics.map(([k,t])=>stat(t,a[k],b[k])).join('')).join('');
+ el('note').textContent=names[active]+' 的模拟加速比为 '+(a.cycles/b.cycles).toFixed(3)+'×。同核脏行往返占双向跨路字节的比例从 '+(100*a.roundtrip_bytes/a.link_bytes).toFixed(2)+'% 变为 '+(100*b.roundtrip_bytes/b.link_bytes).toFixed(2)+'%。';
+ const [u,v]=['baseline',mode].map(p=>scatter.find(r=>r.policy===p));
+ el('sets').innerHTML=[u,v].map((r,i)=>'<div class="sets '+(i?'alt':'')+'"><strong>'+(i?'XOR':'线性')+'</strong>'+r.radix_bucket_sets.split(' ').map((n,j)=>'<span title="桶 '+j+' · 第 '+n+' 组">'+n+'</span>').join('')+'</div>').join('');
+ el('detail').textContent='在 '+fmt(u.radix_remote_reuses)+' 次同轮远端行再写中，观测到的脏行写回并由原核取回次数从 '+fmt(u.radix_roundtrips)+' 变为 '+fmt(v.radix_roundtrips)+'。基线中有 '+fmt(u.radix_conflict_roundtrips)+' 次往返在两次写之间出现了至少 4 个不同的同组输出行。';
+}
+for(const [value,title] of Object.entries(names)){
+ const b=document.createElement('button');b.textContent=title;b.value=value;b.onclick=()=>{active=value;draw()};el('work').append(b);
+}
+el('mode').onchange=draw;draw();
+</script>
+</html>

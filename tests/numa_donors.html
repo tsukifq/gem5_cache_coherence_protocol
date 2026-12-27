@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MESI_Ex · 双路共享读供数</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5f6;color:#142e38;font:15px/1.65 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1060px;margin:auto;padding:36px 22px}header,.head,.key{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header,small{color:#47646d;font-size:13px}a{color:#00665d}h1{font-size:clamp(22px,4vw,36px);letter-spacing:-.04em;margin:20px 0 4px}h2{font-size:18px;margin:0}p{margin:6px 0;color:#465c63}
+section{background:white;border:1px solid #d7e2e5;border-radius:14px;margin:20px 0;padding:22px}
+select{font:inherit;border:1px solid #a9bec4;border-radius:7px;background:white;padding:6px 9px;color:inherit;max-width:100%}
+.key i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:6px}.a{background:#566b98}.b{background:#008073}
+#note{font-size:14px;padding:6px 0}.pair{display:grid;grid-template-columns:140px 1fr 110px 88px;align-items:center;gap:5px 12px;border-top:1px solid #dee7e9;padding:15px 0}
+.pair strong,.delta{grid-row:span 2}.delta,.value{text-align:right}.delta{color:#00685d;font-weight:650}.delta.up{color:#99430e}
+.track{height:13px;background:#edf1f3;border-radius:4px;overflow:hidden}.track div{height:100%;border-radius:4px}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;white-space:nowrap;margin:12px 0}th,td{text-align:right;padding:7px 10px;border-bottom:1px solid #e0e7e9}th{font-size:13px;color:#385962}
+td:first-child,th:first-child{text-align:left;padding-left:0}tr.second{background:#f2faf8}
+#summary{font-size:16px;color:#1f4551}
+@media(max-width:680px){main{padding:18px 12px}section{padding:14px}.pair{grid-template-columns:1fr 110px}.pair strong,.delta{grid-row:auto}.delta{grid-row:1;grid-column:2}select{width:100%}.key{font-size:13px}}
+</style>
+<main>
+<header><span>gem5 v23.1.0.0　/　RiscvO3CPU　/　2 × 4 核　/　双路 DRAM</span><span><a href="numa-donors.md">实验报告</a>　<a href="numa-donors.csv" download>下载 CSV</a></span></header>
+<h1>共享读优先从请求核所在路取数</h1>
+<p id="summary"></p>
+<p>两组均开启共享读降级、Full-map Directory 和排他式 LLC。只改变 S + GetS 的供数者选择规则。</p>
+<section>
+<div class="head"><label>对比指标　<select id="metric"></select></label>
+<div class="key"><span><i class="a"></i>全局最低编号</span><span><i class="b"></i>同路优先</span></div></div>
+<div aria-live="polite"><p id="note"></p><div id="chart"></div></div>
+<small>每个程序的两条柱共用零起点和刻度。百分比为同路优先相对全局最低编号的变化。</small>
+</section>
+<section>
+<h2>一次共享读的两段路径</h2>
+<p>Home 先发 8 B 探测，供数者再向读者发 72 B 数据包。若 Home 在远端，本地供数仍可能需要跨路探测。</p>
+<div class="scroll"><table>
+<thead><tr><th>程序</th><th>策略</th><th>共享读</th><th>跨路探测</th><th>跨路供数</th><th>可避免的跨路供数</th><th>平均响应周期</th></tr></thead>
+<tbody id="legs"></tbody></table></div>
+<small>按计时段内 Home 受理的 S + GetS 分组，跟踪到请求核私有 L1 收到数据。可避免表示受理时目录中已有请求核同路的持有者。</small>
+</section>
+<section>
+<h2>执行周期、远端读和跨路流量</h2>
+<div class="scroll"><table>
+<thead><tr><th>程序</th><th>策略</th><th>模拟周期</th><th>对端内存读</th><th>其中数组读</th><th>跨路 C2C</th><th>跨路 PUTX</th><th>双向总字节</th></tr></thead>
+<tbody id="results"></tbody></table></div>
+<small>链路按实际发送时刻计数，包含计时段内执行的代码、栈与同步流量。模型固定单向延迟 20 周期，未标定真实服务器。</small>
+</section>
+</main>
+<script>
+const rows=__ROWS__;
+const names={blackscholes:"Black-Scholes",lu:"LU",radix:"Radix",jacobi:"Jacobi"};
+const metrics={
+ link_bytes:["跨路总字节","双向互连上实际发送的全部一致性消息，含头部、控制、写回和数据。"],
+ cycles:["模拟执行周期","两次工作标记之间的模拟 CPU 周期，包含程序同步。"],
+ remote_reads:["对端内存控制器读请求","按接收时刻计数，含指令、栈和同步，也可能由写队列直接返回。"],
+ array_remote_dram_reads:["工作数组的对端内存读","仅统计发往工作数组物理地址、由对端内存控制器接收的读。"],
+ array_remote_load_cycles:["远端地址数组读平均周期","从 Ruby 接受请求到完成，包含缓存命中、合并和推测访问。"],
+ cross_shared:["S + GetS 跨路供数","按 Home 受理时刻分组，统计实际供数者与请求者分属两路的次数。"],
+ avoidable:["可避免的跨路供数","目录中有同路持有者，但实际供数者位于另一侧。"],
+ cross_probe:["S + GetS 跨路探测","按 Home 受理时刻分组，统计探测从 Home 发往另一侧供数者的次数。"],
+ shared_response_cycles:["共享读平均响应周期","Home 受理到请求核私有 L1 收数，不含之前的请求路程和随后安装确认。"],
+ cross_c2c:["全部跨路 C2C 数据包","链路观测到的私有缓存之间的数据包，包含独占持有者的读转发和写权限转移。"],
+ cross_private_putx:["跨路 PUTX 数据包","私有 L1 向对端 Home 发送的替换数据，含干净和脏行。"],
+ private_inv:["私有 L1 失效探测","已消费的失效请求，排除阻塞重试。"]
+};
+const el=id=>document.getElementById(id), fmt=x=>x.toLocaleString("en-US",{maximumFractionDigits:3});
+const pairs=Object.keys(names).map(name=>rows.filter(r=>r.workload===name));
+const sum=(i,k)=>pairs.reduce((s,p)=>s+p[i][k],0);
+el("summary").textContent="四项计时段内，有同路副本却跨路取数的次数从 "+fmt(sum(0,"avoidable"))+" 降至 "+fmt(sum(1,"avoidable"))+"。";
+for(const [key,[title]] of Object.entries(metrics))el("metric").add(new Option(title,key));
+function chart(){
+ const field=el("metric").value;
+ el("note").textContent=metrics[field][1];
+ el("chart").innerHTML=pairs.map(([a,b])=>{
+  const max=Math.max(a[field],b[field],1),change=a[field]?(b[field]/a[field]-1)*100:null;
+  const delta=change===null?"—":(change>0?"+":"")+change.toFixed(2)+"%";
+  const bar=(r,cls)=>'<div class="track"><div class="'+cls+'" style="width:'+100*r[field]/max+'%"></div></div><span class="value">'+fmt(r[field])+'</span>';
+  return '<div class="pair"><strong>'+names[a.workload]+'</strong>'+bar(a,"a")+'<span class="delta '+(change>0?"up":"")+'">'+delta+'</span>'+bar(b,"b")+'</div>';
+ }).join("");
+}
+function table(id,fields){
+ el(id).innerHTML=rows.map(r=>{
+  const local=r.policy==="local";
+  return '<tr class="'+(local?"second":"")+'"><td>'+names[r.workload]+'</td><td>'+(local?"同路优先":"全局最低")+'</td>'+fields.map(f=>'<td>'+fmt(r[f])+'</td>').join("")+'</tr>';
+ }).join("");
+}
+table("legs",["shared_forwards","cross_probe","cross_shared","avoidable","shared_response_cycles"]);
+table("results",["cycles","remote_reads","array_remote_dram_reads","cross_c2c","cross_private_putx","link_bytes"]);
+el("metric").onchange=chart; chart();
+</script>
+</html>

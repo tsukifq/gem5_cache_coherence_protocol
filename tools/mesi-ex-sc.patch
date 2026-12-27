@@ -1,0 +1,11 @@
+--- a/src/mem/ruby/system/Sequencer.cc
++++ b/src/mem/ruby/system/Sequencer.cc
+@@ -845,7 +845,7 @@
+         if (pkt->isWrite()) {
+             DPRINTF(RubySequencer, "Issuing SC\n");
+             primary_type = RubyRequestType_Store_Conditional;
+-#if defined (PROTOCOL_MESI_Three_Level) || defined (PROTOCOL_MESI_Three_Level_HTM)
++#if defined(PROTOCOL_MESI_Three_Level) || defined(PROTOCOL_MESI_Three_Level_HTM) || defined(PROTOCOL_MESI_Ex)
+             secondary_type = RubyRequestType_Store_Conditional;
+ #else
+             secondary_type = RubyRequestType_ST;

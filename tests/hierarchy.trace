@@ -1,0 +1,20 @@
+# Default cache sizes. Same-set lines first displace 0x1000 from L0,
+# then from private L1. Check the same dirty bytes at every level.
+0 h0 W 0x1000 deadbeeffeedface
+1 h0 R 0x1000 deadbeeffeedface
+2 h0 R 0x1400 00
+3 h0 R 0x1000 deadbeeffeedface
+4 h0 R 0x1400 00
+5 h0 R 0x1800 00
+6 h0 R 0x1000 deadbeeffeedface
+
+# Overflow the exclusive LLC. Only the dirty line needs a writeback.
+7  h0 R 0x1c00 00
+8  h0 R 0x2000 00
+9  h0 R 0x2400 00
+10 h0 R 0x2800 00
+11 h0 R 0x2c00 00
+12 h0 R 0x3000 00
+13 h0 R 0x3400 00
+14 h0 R 0x3800 00
+15 h0 R 0x1000 deadbeeffeedface
