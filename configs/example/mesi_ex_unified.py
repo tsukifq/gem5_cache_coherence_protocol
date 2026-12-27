@@ -63,6 +63,11 @@ def options():
         policy.add_argument(name, action="store_const", dest="policy", const=mode)
     parser.set_defaults(policy="owned")
     parser.add_argument("--xor", "--l1-xor-index", action="store_true")
+    parser.add_argument(
+        "--bi-read-forward",
+        action="store_true",
+        help="Return recalled data to DMA reads after writeback ACK",
+    )
     parser.add_argument("--guest", choices=("unified", "legacy"), default="unified")
     parser.add_argument("--binary", type=Path)
     parser.add_argument(
@@ -97,6 +102,7 @@ def main():
     opts.selective_owner_migration = args.policy == "selective"
     opts.lru_owner_migration = args.policy == "lru"
     opts.l1_xor_index = args.xor
+    opts.bi_read_forward = args.bi_read_forward
     opts.owner_decision_latency = args.owner_decision_latency
     opts.lru_latency = args.lru_latency
     legacy = args.guest == "legacy"

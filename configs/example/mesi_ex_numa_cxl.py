@@ -155,6 +155,7 @@ def attach_device(system, opts, credits, shared_home=None):
     ruby.sf = SnoopFilter_Controller(
         version=0,
         ruby_system=ruby,
+        bi_read_forward=getattr(opts, "bi_read_forward", False),
         cxl_latency=opts.cxl_latency,
         directory=RubyDirectoryMemory(addr_ranges=[region]),
         fromHost=home.toBackend,

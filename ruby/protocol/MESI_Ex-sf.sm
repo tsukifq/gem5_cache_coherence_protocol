@@ -34,6 +34,7 @@ machine(MachineType:SnoopFilter, "CXL.mem device snoop filter")
  : DirectoryMemory * directory;
    Cycles cxl_latency := 20;
    Cycles filter_latency := 1;
+   bool bi_read_forward := "False";
    MessageBuffer * fromHost, network="From";
    MessageBuffer * toHost, network="To";
    MessageBuffer * toBackend, network="To";
@@ -50,6 +51,10 @@ machine(MachineType:SnoopFilter, "CXL.mem device snoop filter")
     WrI, AccessPermission:Busy, desc="Final host writeback";
     WrS, AccessPermission:Busy, desc="Writing downgraded data";
     BI_A, AccessPermission:Busy, desc="Back-invalidate potential owner";
+    BI_Read, AccessPermission:Busy, desc="Read awaiting a potentially dirty BI reply";
+    BI_ReadWB, AccessPermission:Busy, desc="Hold recalled data until writeback ACK";
+    BI_ReadReady, AccessPermission:Busy, desc="Recheck initiator before forwarding";
+    BI_Forward, AccessPermission:Busy, desc="Deliver the acknowledged BI payload";
     BI_S, AccessPermission:Busy, desc="Back-invalidate sharers";
     BI_WB, AccessPermission:Busy, desc="Commit recalled line before device access";
     BI_Ready, AccessPermission:Busy, desc="Only the device that requested BI may proceed";
@@ -67,10 +72,12 @@ machine(MachineType:SnoopFilter, "CXL.mem device snoop filter")
     MemClnEvct;
     BIRspI;
     BIRspData;
+    ForwardData;
     Retry;
     YieldToHost;
     YieldToDevice;
     DeviceRead;
+    ReadRecall;
     DeviceWrite;
     MemoryData;
     MemoryAck;
@@ -129,7 +136,13 @@ machine(MachineType:SnoopFilter, "CXL.mem device snoop filter")
         else if (in_msg.Type == CXLType:MemClnShared) { trigger(Event:MemClnShared, in_msg.addr); }
         else if (in_msg.Type == CXLType:MemClnEvct) { trigger(Event:MemClnEvct, in_msg.addr); }
         else if (in_msg.Type == CXLType:BIRspI) { trigger(Event:BIRspI, in_msg.addr); }
-        else if (in_msg.Type == CXLType:BIRspData) { trigger(Event:BIRspData, in_msg.addr); }
+        else if (in_msg.Type == CXLType:BIRspData) {
+          if (record(in_msg.addr).Permission == State:BI_Forward) {
+            trigger(Event:ForwardData, in_msg.addr);
+          } else {
+            trigger(Event:BIRspData, in_msg.addr);
+          }
+        }
         else if (in_msg.Type == CXLType:Retry) { trigger(Event:Retry, in_msg.addr); }
         else { error("Invalid CXL host request"); }
       }
@@ -139,12 +152,17 @@ machine(MachineType:SnoopFilter, "CXL.mem device snoop filter")
     if (device_in.isReady(clockEdge())) {
       peek(device_in, RequestMsg) {
         Entry e := record(makeLineAddress(in_msg.addr));
-        if (e.Permission == State:BI_Ready && e.Device != in_msg.Requestor) {
+        bool ready := e.Permission == State:BI_Ready || e.Permission == State:BI_ReadReady;
+        if (ready && e.Device != in_msg.Requestor) {
           trigger(Event:YieldToDevice, makeLineAddress(in_msg.addr));
-        } else if (e.Permission != State:BI_Ready && e.HostWaiting) {
+        } else if (!ready && e.HostWaiting) {
           trigger(Event:YieldToHost, makeLineAddress(in_msg.addr));
         } else if (in_msg.Type == CoherenceRequestType:DMA_READ) {
-          trigger(Event:DeviceRead, makeLineAddress(in_msg.addr));
+          if (bi_read_forward && e.Permission == State:A) {
+            trigger(Event:ReadRecall, makeLineAddress(in_msg.addr));
+          } else {
+            trigger(Event:DeviceRead, makeLineAddress(in_msg.addr));
+          }
         } else {
           assert(in_msg.Type == CoherenceRequestType:DMA_WRITE);
           trigger(Event:DeviceWrite, makeLineAddress(in_msg.addr));
@@ -232,6 +250,26 @@ machine(MachineType:SnoopFilter, "CXL.mem device snoop filter")
       out_msg.MessageSize := MessageSizeType:Response_Control;
     }
   }
+  action(holdData, "hdw", desc="Reserve the returning data packet while committing it") {
+    // This is a reply, not a waiting host request. Keep the original
+    // data message visible to Ruby functional accesses in the stall map.
+    assert(bi_read_forward);
+    stall_and_wait(host_in, address);
+  }
+  action(forwardData, "fwd", desc="Bypass a redundant device-memory read after ACK") {
+    peek(host_in, CXLMsg) {
+      assert(bi_read_forward && in_msg.Type == CXLType:BIRspData);
+      assert(in_msg.addr == address);
+      enqueue(device_out, ResponseMsg, filter_latency) {
+        out_msg.addr := address;
+        out_msg.Sender := machineID;
+        out_msg.Destination.add(record(address).Device);
+        out_msg.Type := CoherenceResponseType:DATA;
+        out_msg.DataBlk := in_msg.DataBlk;
+        out_msg.MessageSize := MessageSizeType:Response_Data;
+      }
+    }
+  }
   action(acceptHost, "ah", desc="Consume the serialized host operation") {
     record(address).HostWaiting := false;
     host_in.dequeue(clockEdge());
@@ -268,8 +306,8 @@ machine(MachineType:SnoopFilter, "CXL.mem device snoop filter")
   transition(WrI, MemoryAck, I) { hostComplete; popMem; wake; }
   transition({A,S}, MemClnEvct, I) { hostComplete; acceptHost; wake; }
 
-  transition({I,S,A,BI_A,BI_S,BI_WB,DevRdI,DevRdS,DevWr}, YieldToHost) { waitDevice; }
-  transition(BI_Ready, YieldToDevice) { waitDevice; }
+  transition({I,S,A,BI_A,BI_S,BI_WB,BI_Read,BI_ReadWB,BI_Forward,DevRdI,DevRdS,DevWr}, YieldToHost) { waitDevice; }
+  transition({BI_Ready,BI_ReadReady}, YieldToDevice) { waitDevice; }
   transition({I,BI_Ready}, DeviceRead, DevRdI) { readLine; acceptDevice; }
   transition(S, DeviceRead, DevRdS) { readLine; acceptDevice; }
   transition(DevRdI, MemoryData, I) { deviceData; popMem; wake; }
@@ -278,18 +316,25 @@ machine(MachineType:SnoopFilter, "CXL.mem device snoop filter")
   transition(DevWr, MemoryAck, I) { deviceAck; popMem; wake; }
 
   transition(A, {DeviceRead,DeviceWrite}, BI_A) { backInvalidate; waitDevice; }
+  transition(A, ReadRecall, BI_Read) { backInvalidate; waitDevice; }
   transition(S, DeviceWrite, BI_S) { backInvalidate; waitDevice; }
   // A successful recall belongs to its initiating request. Keep host
   // traffic parked until the device access itself completes. HostWaiting
   // then prevents a subsequent device operation from bypassing the host.
-  transition({BI_A,BI_S}, BIRspI, BI_Ready) { popHost; wakeDevice; }
+  transition({BI_A,BI_S,BI_Read}, BIRspI, BI_Ready) { popHost; wakeDevice; }
   transition(BI_A, BIRspData, BI_WB) { writeLine; popHost; }
   transition(BI_WB, MemoryAck, BI_Ready) { popMem; wakeDevice; }
+  // Only the originating DMA read can consume the saved BI payload.
+  // Crossed host requests stay blocked through the response enqueue.
+  transition(BI_Read, BIRspData, BI_ReadWB) { writeLine; holdData; }
+  transition(BI_ReadWB, MemoryAck, BI_ReadReady) { popMem; wakeDevice; }
+  transition(BI_ReadReady, DeviceRead, BI_Forward) { acceptDevice; wake; }
+  transition(BI_Forward, ForwardData, I) { forwardData; popHost; wake; }
   // A crossed transaction must finish before a new snoop takes ownership.
-  transition(BI_A, Retry, A) { expectHost; popHost; wake; }
+  transition({BI_A,BI_Read}, Retry, A) { expectHost; popHost; wake; }
   transition(BI_S, Retry, S) { expectHost; popHost; wake; }
-  transition({RdA,RdS,WrI,WrS,BI_A,BI_S,BI_WB,DevRdI,DevRdS,DevWr},
+  transition({RdA,RdS,WrI,WrS,BI_A,BI_S,BI_WB,BI_Read,BI_ReadWB,BI_Forward,DevRdI,DevRdS,DevWr},
              {DeviceRead,DeviceWrite}) { waitDevice; }
-  transition({BI_A,BI_S,BI_WB,BI_Ready,DevRdI,DevRdS,DevWr},
+  transition({BI_A,BI_S,BI_WB,BI_Ready,BI_Read,BI_ReadWB,BI_ReadReady,BI_Forward,DevRdI,DevRdS,DevWr},
              {MemRd,MemRdShared,MemInv,MemWr,MemWrShared,MemClnShared,MemClnEvct}) { waitHost; }
 }
