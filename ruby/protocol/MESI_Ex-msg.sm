@@ -31,6 +31,7 @@
 // owner nor invalidates the donor's L0, even during an in-flight PUTX.
 enumeration(ExProbeType, desc="Home to private L1") {
   INV, desc="Invalidate a holder";
+  RecallOwned, desc="Invalidate all readers and return the sole dirty version";
   GETX, desc="Transfer ownership";
   GETS, desc="Downgrade an exclusive owner";
   ReadShared, desc="Supply another reader from a tracked shared copy";
@@ -56,6 +57,7 @@ enumeration(CXLType, desc="CXL.mem transactions") {
   MemInv, desc="Promote a clean shared victim without refetching data";
   MemWr, desc="Write back the final host copy";
   MemWrShared, desc="Write back on an owner downgrade, retain sharers";
+  MemClnShared, desc="Release A permission on a confirmed clean downgrade";
   MemClnEvct, desc="Clean eviction";
   Data, desc="Read completion";
   Cmp, desc="Completion without data";

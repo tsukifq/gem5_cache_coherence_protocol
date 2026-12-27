@@ -382,7 +382,8 @@ machine(MachineType:L1Cache, "MESI_Ex private L1 with inclusive split L0")
         } else if (in_msg.Type == ExProbeType:ReadShared) {
             assert(in_msg.Requestor != machineID);
             trigger(Event:ReadShared, in_msg.addr, cache_entry, tbe);
-        } else if (in_msg.Type == ExProbeType:INV) {
+        } else if (in_msg.Type == ExProbeType:INV ||
+                   in_msg.Type == ExProbeType:RecallOwned) {
             if (is_valid(cache_entry) && inL0Cache(cache_entry.CacheState)) {
                 trigger(Event:L0_Invalidate_Else, in_msg.addr,
                         cache_entry, tbe);
@@ -638,6 +639,23 @@ machine(MachineType:L1Cache, "MESI_Ex private L1 with inclusive split L0")
         out_msg.Destination.add(in_msg.Requestor);
         out_msg.MessageSize := MessageSizeType:Response_Control;
         out_msg.AckCount := 1;
+        // A shared owner may be resident, awaiting an SC upgrade, or
+        // already evicting. Capture the bytes before relinquishing it.
+        if (in_msg.Type == ExProbeType:RecallOwned) {
+          assert(supportsOwned(address));
+          if (is_valid(tbe) && tbe.Dirty) {
+            out_msg.DataBlk := tbe.DataBlk;
+            out_msg.Dirty := true;
+          } else if (is_valid(cache_entry) && cache_entry.Dirty) {
+            out_msg.DataBlk := cache_entry.DataBlk;
+            out_msg.Dirty := true;
+          }
+          if (out_msg.Dirty) {
+            out_msg.Type := CoherenceResponseType:DATA;
+            out_msg.MessageSize := MessageSizeType:Writeback_Data;
+            out_msg.AckCount := 0;
+          }
+        }
       }
     }
   }

@@ -123,6 +123,18 @@ python3 tests/numa_owner_migration_race.py
 python3 tests/numa_owner_migration_faults.py
 ```
 
+### 双路共享 Home 和 LLC 的 CXL.mem 实验
+
+[统一入口](configs/example/mesi_ex_unified.py)提供两个 Socket、每路 4 个 RiscvO3CPU，每路 32 KiB 排他式 LLC。两段 64 MiB DRAM 分别由 Home 0、1 负责，128 至 192 MiB 的 CXL.mem 也归 Home 1。CXL 区与第二路 DRAM 共享 LLC 的组和路，设备仍有独立 SF 与内存控制器。原三 Home 入口保留作回归。
+
+默认使用 Owned，`--policy` 可选 `owned`、`migrate`、`selective`、`lru`，分别对应不迁移、无条件迁移、读者数筛选和候选核 LRU 筛选。`--xor` 单独控制私有层索引。设备发起的 BI 会回收所有副本，脏主返回的数据必须等其他读者失效才能交给设备。纯主机事务暂存同址 BI，已经发出设备请求时通过 Retry 解除循环等待。
+
+```bash
+JOBS=6 ./tools/build riscv
+./tools/build-workload numa_unified
+.build/gem5/build/RISCV_MESI_Ex/gem5.debug -d .build/unified-example configs/example/mesi_ex_unified.py --policy lru --rounds=16
+```
+
 ### 候选核 LRU 与双路 CXL 共存
 
 双路普通 DRAM 在 `--owned` 基线上新增 `--lru-owner-migration`。Home 每轮脏共享最多交接一次。候选核用本地真实 LRU 排序判断是否为下一替换对象，冷拒绝保留读权限。Home 和候选分别默认支付两个周期。XOR 仍按需启用。

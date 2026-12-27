@@ -63,6 +63,7 @@ machine(MachineType:SnoopFilter, "CXL.mem device snoop filter")
     MemInv;
     MemWr;
     MemWrShared;
+    MemClnShared;
     MemClnEvct;
     BIRspI;
     BIRspData;
@@ -125,6 +126,7 @@ machine(MachineType:SnoopFilter, "CXL.mem device snoop filter")
         else if (in_msg.Type == CXLType:MemInv) { trigger(Event:MemInv, in_msg.addr); }
         else if (in_msg.Type == CXLType:MemWr) { trigger(Event:MemWr, in_msg.addr); }
         else if (in_msg.Type == CXLType:MemWrShared) { trigger(Event:MemWrShared, in_msg.addr); }
+        else if (in_msg.Type == CXLType:MemClnShared) { trigger(Event:MemClnShared, in_msg.addr); }
         else if (in_msg.Type == CXLType:MemClnEvct) { trigger(Event:MemClnEvct, in_msg.addr); }
         else if (in_msg.Type == CXLType:BIRspI) { trigger(Event:BIRspI, in_msg.addr); }
         else if (in_msg.Type == CXLType:BIRspData) { trigger(Event:BIRspData, in_msg.addr); }
@@ -258,6 +260,9 @@ machine(MachineType:SnoopFilter, "CXL.mem device snoop filter")
   transition(RdS, MemoryData, S) { hostData; popMem; wake; }
   transition(S, MemInv, A) { hostComplete; acceptHost; wake; }
   transition(A, MemWrShared, WrS) { writeLine; acceptHost; }
+  // Dirty sharing retains A. Only a confirmed clean downgrade may drop
+  // this permission without writing back and without a back-invalidation.
+  transition(A, MemClnShared, S) { hostComplete; acceptHost; wake; }
   transition(WrS, MemoryAck, S) { hostComplete; popMem; wake; }
   transition(A, MemWr, WrI) { writeLine; acceptHost; }
   transition(WrI, MemoryAck, I) { hostComplete; popMem; wake; }
@@ -286,5 +291,5 @@ machine(MachineType:SnoopFilter, "CXL.mem device snoop filter")
   transition({RdA,RdS,WrI,WrS,BI_A,BI_S,BI_WB,DevRdI,DevRdS,DevWr},
              {DeviceRead,DeviceWrite}) { waitDevice; }
   transition({BI_A,BI_S,BI_WB,BI_Ready,DevRdI,DevRdS,DevWr},
-             {MemRd,MemRdShared,MemInv,MemWr,MemWrShared,MemClnEvct}) { waitHost; }
+             {MemRd,MemRdShared,MemInv,MemWr,MemWrShared,MemClnShared,MemClnEvct}) { waitHost; }
 }

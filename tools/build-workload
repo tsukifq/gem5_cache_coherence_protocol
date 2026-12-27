@@ -32,7 +32,7 @@ case "${1:-coherence}" in
         out="$root/.build/numa-migration/p0"
         mkdir -p "$out"
         exec "${cc[@]}" -DP0_L1_XOR_INDEX tests/cpu/numa_p0.c -o "$out/numa_p0_xor-rv64" ;;
-    coherence|c2c|cxl|cxl_multi|numa|numa_p0|numa_owned|numa_owner_migration_race|numa_selective)
+    numa_unified|coherence|c2c|cxl|cxl_multi|numa|numa_p0|numa_owned|numa_owner_migration_race|numa_selective)
         test_name=${1:-coherence}
         exec "${cc[@]}" "tests/cpu/$test_name.c" -o ".build/$test_name-rv64" ;;
     lu|radix|blackscholes|jacobi|tier-lu|tier-radix|tier-blackscholes|tier-jacobi|clean-lu|clean-radix|clean-blackscholes|clean-jacobi|numa-lu|numa-radix|numa-blackscholes|numa-jacobi)

@@ -97,6 +97,8 @@ machine(MachineType:L2Cache, "MESI_Ex home agent and exclusive LLC")
     ShareCommit, AccessPermission:Busy, desc="Installed first, waiting for memory commit";
     Acquire, AccessPermission:Busy, desc="Sharer needs write permission only";
     Upgrade, AccessPermission:Busy, desc="Waiting for other sharers";
+    RecallOwned, AccessPermission:Busy, desc="Collect invalidations and one dirty owner response";
+    RecallPark, AccessPermission:Busy, desc="Owner data parked until all other readers retire";
     RecallO, AccessPermission:Busy, desc="Device recalling owner";
     RecallS, AccessPermission:Busy, desc="Device invalidating sharers";
   }
@@ -108,7 +110,7 @@ machine(MachineType:L2Cache, "MESI_Ex home agent and exclusive LLC")
     DirtyOwner; CleanAck; OwnerPut; LastOwnedAck; OwnedHasCopy; OwnedAlone;
     Decide; Migrate; Adopted; RetryAdopt; KeepOwner;
     RetryCold; FallCold; FallGone;
-    Data; Cmp; BI;
+    Data; Cmp; BI; HoldBI; HoldCPU; ParkData; TailAck; CleanRelease;
   }
   structure(Entry, desc="Victim data", interface="AbstractCacheEntry") {
     DataBlock DataBlk;
@@ -124,6 +126,7 @@ machine(MachineType:L2Cache, "MESI_Ex home agent and exclusive LLC")
     MachineID Requestor;
     bool Write;
     bool HasCopy;
+    bool BIWaiting, default="false", desc="A BI is parked behind a host-only transaction";
   }
 
   Tick clockEdge();
@@ -158,7 +161,7 @@ machine(MachineType:L2Cache, "MESI_Ex home agent and exclusive LLC")
       assert(is_valid(cache_entry));
       assert(home(addr).Holders.isEmpty());
     } else if (state == State:Owned) {
-      assert(owned && !use_cxl && is_invalid(cache_entry));
+      assert(owned && is_invalid(cache_entry));
       assert(home(addr).Holders.isElement(home(addr).DirtyOwner));
     } else if (state == State:O || state == State:S || state == State:I) {
       assert(is_invalid(cache_entry));
@@ -180,6 +183,7 @@ machine(MachineType:L2Cache, "MESI_Ex home agent and exclusive LLC")
           d.Status == State:OwnedFwd || d.Status == State:OwnerWB ||
           d.Status == State:Migrating || d.Status == State:Deciding || d.Status == State:Fallback ||
           d.Status == State:OwnedUpgrade || d.Status == State:OwnedX ||
+          d.Status == State:RecallOwned || d.Status == State:RecallPark ||
           d.Status == State:ShareData || d.Status == State:RecallO)) {
         return AccessPermission:Busy;
       }
@@ -224,8 +228,27 @@ machine(MachineType:L2Cache, "MESI_Ex home agent and exclusive LLC")
       peek(response_in, ResponseMsg) {
         DirEntry d := home(in_msg.addr);
         assert(d.Holders.isElement(in_msg.Sender));
-        if (d.Status == State:Migrating) {
-          assert(owner_migration && owned && !use_cxl);
+        if (d.Status == State:RecallOwned || d.Status == State:RecallPark) {
+          assert(owned && isCxl(in_msg.addr) && d.Holders.isElement(d.DirtyOwner));
+          if (in_msg.Sender == d.DirtyOwner) {
+            assert(d.Status == State:RecallOwned && in_msg.Type == CoherenceResponseType:DATA);
+            assert(in_msg.Dirty && in_msg.MessageSize == MessageSizeType:Writeback_Data);
+            if (d.Holders.count() == 1) {
+              trigger(Event:OwnerData, in_msg.addr, victim(in_msg.addr));
+            } else {
+              trigger(Event:ParkData, in_msg.addr, victim(in_msg.addr));
+            }
+          } else {
+            assert(!in_msg.Dirty && d.Holders.count() > 1);
+            assert(in_msg.Type == CoherenceResponseType:ACK || in_msg.Type == CoherenceResponseType:DATA);
+            if (d.Status == State:RecallPark && d.Holders.count() == 2) {
+              trigger(Event:TailAck, in_msg.addr, victim(in_msg.addr));
+            } else {
+              trigger(Event:Ack, in_msg.addr, victim(in_msg.addr));
+            }
+          }
+        } else if (d.Status == State:Migrating) {
+          assert(owner_migration && owned);
           assert(in_msg.Type == CoherenceResponseType:WB_ACK);
           assert(in_msg.MessageSize == MessageSizeType:Response_Control);
           assert(in_msg.Sender == d.Requestor && in_msg.Sender != d.DirtyOwner);
@@ -254,6 +277,8 @@ machine(MachineType:L2Cache, "MESI_Ex home agent and exclusive LLC")
           assert(d.Holders.count() == 1 && d.Requestor != in_msg.Sender);
           if (in_msg.Dirty) {
             trigger(Event:DirtyOwner, in_msg.addr, victim(in_msg.addr));
+          } else if (isCxl(in_msg.addr)) {
+            trigger(Event:CleanRelease, in_msg.addr, victim(in_msg.addr));
           } else {
             trigger(Event:CleanAck, in_msg.addr, victim(in_msg.addr));
           }
@@ -302,7 +327,15 @@ machine(MachineType:L2Cache, "MESI_Ex home agent and exclusive LLC")
         peek(backend_in, CXLMsg) {
           assert(isCxl(in_msg.addr));
           if (in_msg.Type == CXLType:BISnpInv) {
-            trigger(Event:BI, in_msg.addr, victim(in_msg.addr));
+            State s := home(in_msg.addr).Status;
+            if (owned && (s == State:Downgrade || s == State:ShareData ||
+                s == State:GrantOwned || s == State:OwnedFwd ||
+                s == State:OwnedUpgrade || s == State:OwnedX ||
+                s == State:Deciding || s == State:Migrating || s == State:Fallback)) {
+              trigger(Event:HoldBI, in_msg.addr, victim(in_msg.addr));
+            } else {
+              trigger(Event:BI, in_msg.addr, victim(in_msg.addr));
+            }
           } else if (in_msg.Type == CXLType:Data) {
             trigger(Event:Data, in_msg.addr, victim(in_msg.addr));
           } else {
@@ -340,7 +373,13 @@ machine(MachineType:L2Cache, "MESI_Ex home agent and exclusive LLC")
       peek(request_in, RequestMsg) {
         DirEntry d := home(in_msg.addr);
         Entry data := victim(in_msg.addr);
-        if (in_msg.Type == CoherenceRequestType:PUTX) {
+        // A replayed snoop can lose a dequeue slot to another address.
+        // Block overtaking at the stable boundary, not the original
+        // PUTX which must finish a decision or a fallback.
+        if (d.BIWaiting && (d.Status == State:Owned || d.Status == State:O ||
+                            d.Status == State:S)) {
+          trigger(Event:HoldCPU, in_msg.addr, data);
+        } else if (in_msg.Type == CoherenceRequestType:PUTX) {
           if (!d.Holders.isElement(in_msg.Requestor)) {
             trigger(Event:PutStale, in_msg.addr, data);
           } else if (d.Status == State:Fallback && d.DirtyOwner == in_msg.Requestor) {
@@ -401,7 +440,7 @@ machine(MachineType:L2Cache, "MESI_Ex home agent and exclusive LLC")
                  in_msg.Type == CoherenceRequestType:UPGRADE);
           if ((d.Status == State:S || d.Status == State:Owned) && d.Holders.count() == 1 &&
               d.Holders.isElement(in_msg.Requestor)) {
-            if (isCxl(in_msg.addr)) {
+            if (isCxl(in_msg.addr) && d.Status != State:Owned) {
               trigger(Event:GetXAlone, in_msg.addr, data);
             } else {
               trigger(Event:LocalGetXAlone, in_msg.addr, data);
@@ -475,7 +514,7 @@ machine(MachineType:L2Cache, "MESI_Ex home agent and exclusive LLC")
     // A donor racing PUTX still owns its TBE until the home can retire it.
     MachineID donor := home(address).Holders.smallestElement();
     if (local_c2c) {
-      assert(!use_cxl && machineCount(MachineType:L1Cache) == 8);
+      assert(machineCount(MachineType:L1Cache) == 8);
       int base := 0;
       if (IDToInt(machineIDToNodeID(home(address).Requestor)) >= 4) {
         base := 4;
@@ -537,7 +576,7 @@ machine(MachineType:L2Cache, "MESI_Ex home agent and exclusive LLC")
   }
   action(recordSource, "src", desc="Record the sole cache responsible for stale memory") {
     peek(response_in, ResponseMsg) {
-      assert(owned && !use_cxl);
+      assert(owned);
       APPEND_TRANSITION_COMMENT("owner=");
       APPEND_TRANSITION_COMMENT(machineIDToNodeID(in_msg.Sender));
       if (in_msg.Dirty) {
@@ -551,7 +590,7 @@ machine(MachineType:L2Cache, "MESI_Ex home agent and exclusive LLC")
   // directory bit. Hold the actual packet on its input queue. Recycling
   // schedules a later controller wakeup without injecting a network packet.
   action(checkDuty, "ckdt", desc="Charge lookup and selection latency on both outcomes") {
-    assert(owned && owner_migration && selective_owner_migration && !use_cxl);
+    assert(owned && owner_migration && selective_owner_migration);
     assert(is_invalid(cache_entry) && home(address).Holders.count() > 1);
     assert(owner_decision_latency > intToCycles(0));
     if (lru_owner_migration) { home(address).Skipped := false; }
@@ -566,7 +605,7 @@ machine(MachineType:L2Cache, "MESI_Ex home agent and exclusive LLC")
   // for its single outstanding candidate. Keep the original PUTX in the
   // request buffer and its data in the private TBE until the handshake ends.
   action(offerDuty, "ofd", desc="Prefer a reader near Home for the control round trip") {
-    assert(owned && owner_migration && !use_cxl && is_invalid(cache_entry));
+    assert(owned && owner_migration && is_invalid(cache_entry));
     assert(machineCount(MachineType:L1Cache) == 8);
     assert(home(address).Holders.isElement(home(address).DirtyOwner));
     NetDest candidates := home(address).Holders;
@@ -634,14 +673,30 @@ machine(MachineType:L2Cache, "MESI_Ex home agent and exclusive LLC")
   }
   action(releaseSharedOwner, "rso", desc="Write back when only clean readers remain") {
     peek(request_in, RequestMsg) {
-      assert(owned && !use_cxl && in_msg.Dirty);
+      assert(owned && in_msg.Dirty);
       assert(home(address).DirtyOwner == in_msg.Requestor);
-      enqueue(memory_out, MemoryMsg, backend_latency) {
-        out_msg.addr := address;
-        out_msg.Type := MemoryRequestType:MEMORY_WB;
-        out_msg.DataBlk := in_msg.DataBlk;
-        out_msg.Len := 0;
-        out_msg.MessageSize := MessageSizeType:Writeback_Data;
+      if (isCxl(address)) {
+        enqueue(cxl_out, CXLMsg, backend_latency) {
+          out_msg.addr := address;
+          out_msg.Type := CXLType:MemWrShared;
+          out_msg.DataBlk := in_msg.DataBlk;
+        }
+      } else if (directLocal(address)) {
+        enqueue(local_out, MemoryMsg, local_latency) {
+          out_msg.addr := address;
+          out_msg.Type := MemoryRequestType:MEMORY_WB;
+          out_msg.DataBlk := in_msg.DataBlk;
+          out_msg.Len := 0;
+          out_msg.MessageSize := MessageSizeType:Writeback_Data;
+        }
+      } else {
+        enqueue(memory_out, MemoryMsg, backend_latency) {
+          out_msg.addr := address;
+          out_msg.Type := MemoryRequestType:MEMORY_WB;
+          out_msg.DataBlk := in_msg.DataBlk;
+          out_msg.Len := 0;
+          out_msg.MessageSize := MessageSizeType:Writeback_Data;
+        }
       }
     }
   }
@@ -823,6 +878,42 @@ machine(MachineType:L2Cache, "MESI_Ex home agent and exclusive LLC")
       }
     }
   }
+  action(notifyClean, "ncl", desc="Release SF A permission without sending line data") {
+    assert(owned && isCxl(address));
+    enqueue(cxl_out, CXLMsg, backend_latency) {
+      out_msg.addr := address;
+      out_msg.Type := CXLType:MemClnShared;
+    }
+  }
+  action(parkBI, "pbi", desc="Hold this BI outside the ordered link until the host transaction resolves") {
+    assert(owned && isCxl(address));
+    home(address).BIWaiting := true;
+    stall_and_wait(backend_in, address);
+  }
+  action(takeBI, "tbi", desc="Retire exactly one BI at Home") {
+    assert(isCxl(address));
+    home(address).BIWaiting := false;
+    backend_in.dequeue(clockEdge());
+  }
+  action(wakeBI, "wbi", desc="Break a crossing writeback/SF dependency before waiting for Cmp") {
+    if (home(address).BIWaiting) { wakeUpAllBuffers(address); }
+  }
+  action(invalidateOwned, "ivd", desc="Recall clean readers and the dirty source in parallel") {
+    assert(owned && isCxl(address) && home(address).Holders.isElement(home(address).DirtyOwner));
+    APPEND_TRANSITION_COMMENT("owner=");
+    APPEND_TRANSITION_COMMENT(machineIDToNodeID(home(address).DirtyOwner));
+    enqueue(probe_out, ExProbeMsg, home_latency) {
+      out_msg.addr := address;
+      out_msg.Type := ExProbeType:RecallOwned;
+      out_msg.Requestor := machineID;
+      out_msg.Destination := home(address).Holders;
+      out_msg.MessageSize := MessageSizeType:Control;
+    }
+  }
+  action(parkOwner, "pown", desc="Keep the original DATA in the response stall map") {
+    assert(home(address).Holders.count() > 1);
+    stall_and_wait(response_in, address);
+  }
   action(recallData, "bd", desc="Return the private owner's newest data") {
     peek(response_in, ResponseMsg) {
       enqueue(cxl_out, CXLMsg, backend_latency) {
@@ -880,6 +971,10 @@ machine(MachineType:L2Cache, "MESI_Ex home agent and exclusive LLC")
   transition(Downgrade, DirtyOwner, GrantOwned) { recordSource; }
   transition(GrantOwned, Installed, Owned) { addHolder; installed; wake; }
   transition(ShareData, DirtyOwner, Owned) { recordSource; addHolder; wake; }
+  // The SF stays A for dirty sharing. A clean downgrade needs only a
+  // permission notice; a crossing BI must let that message through.
+  transition(Downgrade, CleanRelease, ShareWB) { recordSource; notifyClean; wakeBI; }
+  transition(ShareData, CleanRelease, ShareCommit) { recordSource; notifyClean; wakeBI; }
   transition(Downgrade, CleanAck, GrantS) { recordSource; addHolder; }
   transition(ShareData, CleanAck, S) { recordSource; addHolder; wake; }
 
@@ -890,7 +985,7 @@ machine(MachineType:L2Cache, "MESI_Ex home agent and exclusive LLC")
   transition(Owned, PutShared) { dropHolder; putAck; pop; }
   transition(Owned, PutLast, V) { installVictim; dropHolder; putAck; pop; }
   transition(Owned, Decide, Deciding) { checkDuty; }
-  transition({Owned,Deciding,Fallback}, OwnerPut, OwnerWB) { releaseSharedOwner; dropHolder; putAck; pop; }
+  transition({Owned,Deciding,Fallback}, OwnerPut, OwnerWB) { releaseSharedOwner; dropHolder; putAck; pop; wakeBI; }
   // An accepted handoff makes the delayed PUTX stale. If every candidate
   // rejects, the old dirty PUTX still has its ordinary last-victim path.
   // Rejections consume a holder, bounding attempts by the original readers.
@@ -926,7 +1021,7 @@ machine(MachineType:L2Cache, "MESI_Ex home agent and exclusive LLC")
   // the SF waiting for a request that never arrives. Consume the BI,
   // then include the new reader in the very first invalidation multicast.
   // Do not release queued PUTs or upgrades until the last recall ack.
-  transition(SharedFwd, BI, SharedFwdBI) { popBackend; }
+  transition(SharedFwd, BI, SharedFwdBI) { takeBI; }
   transition(SharedFwdBI, Installed, RecallS) { addHolder; installed; invalidate; }
   transition(S, GetS, SharedFill) { remember; readLine; pop; }
   transition(SharedFill, Data, GrantS) { grantFill; addHolder; popBackend; }
@@ -951,26 +1046,35 @@ machine(MachineType:L2Cache, "MESI_Ex home agent and exclusive LLC")
   transition(VS, {GetS,GetX}, Promote) { remember; promote; pop; }
   transition(Promote, Cmp, Grant) { grantVictim; removeVictim; setOwner; popBackend; }
 
-  transition(I, BI) { recallClean; popBackend; }
-  transition(V, BI, I) { recallVictim; removeVictim; popBackend; }
-  transition(VS, BI, I) { recallClean; removeVictim; popBackend; }
-  transition(O, BI, RecallO) { invalidate; popBackend; }
-  transition(S, BI, RecallS) { invalidate; popBackend; }
+  // Host-only transitions have no pending SF request. Retry would
+  // leave the device waiting for a host operation which never comes.
+  transition({Downgrade,ShareData,GrantOwned,OwnedFwd,OwnedUpgrade,OwnedX,Deciding,Migrating,Fallback}, HoldBI) { parkBI; }
+  transition({O,S,Owned}, HoldCPU) { waitReq; }
+  transition(Owned, BI, RecallOwned) { invalidateOwned; takeBI; }
+  transition(RecallOwned, ParkData, RecallPark) { parkOwner; }
+  transition({RecallOwned,RecallPark}, Ack) { dropResponder; }
+  transition(RecallPark, TailAck, RecallOwned) { dropResponder; wake; }
+  transition(RecallOwned, OwnerData, I) { recallData; dropResponder; wake; }
+  transition(I, BI) { recallClean; takeBI; }
+  transition(V, BI, I) { recallVictim; removeVictim; takeBI; }
+  transition(VS, BI, I) { recallClean; removeVictim; takeBI; }
+  transition(O, BI, RecallO) { invalidate; takeBI; }
+  transition(S, BI, RecallS) { invalidate; takeBI; }
   // The grant already records the new holder. Only the private UNBLOCK
   // is outstanding. Consume BI now and do not wake queued requests until
   // the recall completes, even if another request is ready at Installed.
-  transition(Grant, BI, GrantBI) { popBackend; }
-  transition(GrantS, BI, GrantSBI) { popBackend; }
+  transition(Grant, BI, GrantBI) { takeBI; }
+  transition(GrantS, BI, GrantSBI) { takeBI; }
   transition(GrantBI, Installed, RecallO) { installed; invalidate; }
   transition(GrantSBI, Installed, RecallS) { installed; invalidate; }
   transition(RecallO, OwnerData, I) { recallData; dropResponder; wake; }
   transition(RecallS, LastAck, I) { dropResponder; recallClean; wake; }
   // Each of these CXL transients has issued or must still issue one
   // request to the SF. Deferring BI until it completes would deadlock.
-  transition({Fill,SharedFill,Promote,Retire,Downgrade,ShareWB,ShareData,ShareCommit,Acquire,Upgrade}, BI) {
-    retryBI; popBackend;
+  transition({Fill,SharedFill,Promote,Retire,Downgrade,ShareWB,ShareData,ShareCommit,Acquire,Upgrade,OwnerWB}, BI) {
+    retryBI; takeBI;
   }
   transition(Promote, Evict) { waitReq; }
-  transition({Fill,SharedFill,SharedFwd,SharedFwdBI,Promote,Retire,Grant,GrantS,GrantBI,GrantSBI,Downgrade,ShareWB,ShareData,ShareCommit,Acquire,Upgrade,RecallO,RecallS,GrantOwned,OwnedFwd,OwnerWB,OwnedX,OwnedUpgrade,Migrating,Deciding,Fallback},
+  transition({Fill,SharedFill,SharedFwd,SharedFwdBI,Promote,Retire,Grant,GrantS,GrantBI,GrantSBI,Downgrade,ShareWB,ShareData,ShareCommit,Acquire,Upgrade,RecallO,RecallS,RecallOwned,RecallPark,GrantOwned,OwnedFwd,OwnerWB,OwnedX,OwnedUpgrade,Migrating,Deciding,Fallback},
              {GetS,GetX,PutLast,PutShared,PutStale}) { waitReq; }
 }

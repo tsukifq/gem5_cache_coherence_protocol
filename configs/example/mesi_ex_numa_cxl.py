@@ -83,7 +83,7 @@ def hardware(args):
     return parser.parse_args([])
 
 
-def attach_device(system, opts, credits):
+def attach_device(system, opts, credits, shared_home=None):
     ruby = system.ruby
     region = system.mem_ranges[2]
 
@@ -98,44 +98,52 @@ def attach_device(system, opts, credits):
             ordered=True, randomization="disabled", max_dequeue_rate=opts.cxl_rate
         )
 
-    # Device lines retain the original CXL dirty-data
-    # responses even though these same eight private caches use Owned for DRAM.
-    for i in range(8):
-        getattr(ruby, f"l1_cntrl{i}").cxl_start = BASE
-    home = L2Cache_Controller(
-        version=2,
-        ruby_system=ruby,
-        addr_ranges=[region],
-        L2cache=RubyCache(
-            size=opts.l2_size,
-            assoc=opts.l2_assoc,
-            start_index_bit=6,
-            replacement_policy=LRURP(),
-        ),
-        directory=RubyDirectoryMemory(addr_ranges=[region]),
-        requests=incoming(),
-        responses=incoming(),
-        unblocks=incoming(),
-        probes=outgoing(),
-        grants=outgoing(),
-        use_cxl=True,
-        shared_c2c=True,
-        cxl_base=BASE,
-        cxl_end=BASE + SIZE,
-        backend_latency=opts.cxl_latency,
-        toBackend=link(),
-        fromBackend=link(),
-        toLocal=MessageBuffer(),
-        fromLocal=MessageBuffer(),
-    )
-    ruby.home2 = home
+    if shared_home is not None:
+        # Shared-bank configuration retains both existing socket homes.
+        home = shared_home
+        extra = []
+    else:
+        # Device lines retain the original CXL dirty-data
+        # responses even though these same eight private caches use Owned for DRAM.
+        for i in range(8):
+            getattr(ruby, f"l1_cntrl{i}").cxl_start = BASE
+        home = L2Cache_Controller(
+            version=2,
+            ruby_system=ruby,
+            addr_ranges=[region],
+            L2cache=RubyCache(
+                size=opts.l2_size,
+                assoc=opts.l2_assoc,
+                start_index_bit=6,
+                replacement_policy=LRURP(),
+            ),
+            directory=RubyDirectoryMemory(addr_ranges=[region]),
+            requests=incoming(),
+            responses=incoming(),
+            unblocks=incoming(),
+            probes=outgoing(),
+            grants=outgoing(),
+            use_cxl=True,
+            shared_c2c=True,
+            cxl_base=BASE,
+            cxl_end=BASE + SIZE,
+            backend_latency=opts.cxl_latency,
+            toBackend=link(),
+            fromBackend=link(),
+            toLocal=MessageBuffer(),
+            fromLocal=MessageBuffer(),
+        )
+        ruby.home2 = home
+        extra = [home]
     backend = Directory_Controller(
         version=2,
         ruby_system=ruby,
         cxl_base=BASE,
         cxl_end=BASE + SIZE,
-        fromLocal=home.toLocal,
-        toLocal=home.fromLocal,
+        # In the shared case these two Home queues already belong to
+        # backend1. No CXL request is permitted on the local path.
+        fromLocal=home.toLocal if shared_home is None else MessageBuffer(),
+        toLocal=home.fromLocal if shared_home is None else MessageBuffer(),
         requestToDir=incoming(),
         requestToMemory=MessageBuffer(),
         responseFromMemory=MessageBuffer(),
@@ -166,10 +174,10 @@ def attach_device(system, opts, credits):
         responseFromDir=incoming(),
     )
     seq.in_ports = system.device.port
-    return home, backend, ruby.dma_cntrl0, ruby.sf
+    return [*extra, backend, ruby.dma_cntrl0, ruby.sf]
 
 
-def connect(system, opts, credits):
+def connect(system, opts, credits, *, setup_home=None):
     # Follow Ruby.create_system, extending the topology before initialization.
     system.ruby = RubySystem()
     ruby = system.ruby
@@ -180,7 +188,8 @@ def connect(system, opts, credits):
     seqs, dirs, topology = MESI_Ex.create_system(
         opts, False, dram, [], None, ruby, system.cpu
     )
-    extra = attach_device(system, opts, credits)
+    shared_home = setup_home(system, opts) if setup_home is not None else None
+    extra = attach_device(system, opts, credits, shared_home)
     topology.sockets[1].extend(extra)
     topology.makeTopology(opts, network, int_link, ext_link, router)
     topology.registerTopology(opts)
@@ -223,7 +232,11 @@ def main():
     ):
         parser.error("Invalid dual-socket MESI_Ex device setup")
     opts = hardware(args)
-    exe = str(ROOT / ".build/numa_lru_cxl-rv64")
+    run(args, opts, ROOT / ".build/numa_lru_cxl-rv64")
+
+
+def run(args, opts, binary, *, extra_args=(), setup_home=None, initialize_only=False):
+    exe = str(binary)
     system = System(
         cpu=[RiscvO3CPU(cpu_id=i, socket_id=i // 4) for i in range(8)],
         mem_mode="timing",
@@ -235,7 +248,9 @@ def main():
         clock=opts.sys_clock, voltage_domain=system.voltage_domain
     )
     system.workload = SEWorkload.init_compatible(exe)
-    process = Process(executable=exe, cmd=[exe, "8", str(args.rounds), str(MAILBOX)])
+    process = Process(
+        executable=exe, cmd=[exe, "8", str(args.rounds), str(MAILBOX), *extra_args]
+    )
     process.drivers = [
         MESIExPageDriver(
             filename="numa",
@@ -265,9 +280,11 @@ def main():
         cxl_size=opts.mem_size,
         depth=args.depth,
     )
-    connect(system, opts, args.credits)
+    connect(system, opts, args.credits, setup_home=setup_home)
     Root(full_system=False, system=system)
     m5.instantiate()
+    if initialize_only:
+        return
     event = m5.simulate(2_000_000_000)
     print(f"Exit at tick {m5.curTick()} - {event.getCause()} (code {event.getCode()})")
     if event.getCause() != "exiting with last active thread context" or event.getCode():
