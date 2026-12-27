@@ -71,6 +71,9 @@ def options():
     parser.add_argument("--guest", choices=("unified", "legacy"), default="unified")
     parser.add_argument("--binary", type=Path)
     parser.add_argument(
+        "--cxl-probes", type=Path, help="Replay functional probes on /dev/cxl0"
+    )
+    parser.add_argument(
         "--initialize-only",
         action="store_true",
         help="Instantiate and dump routing/configuration without executing guest instructions",
@@ -82,6 +85,8 @@ def options():
     parser.add_argument("--owner-decision-latency", type=int)
     parser.add_argument("--lru-latency", type=int)
     args = parser.parse_args()
+    if args.cxl_probes and not args.cxl_probes.is_file():
+        parser.error("Missing CXL probe schedule")
     if (
         buildEnv["PROTOCOL"] != "MESI_Ex"
         or not 1 <= args.rounds <= 128

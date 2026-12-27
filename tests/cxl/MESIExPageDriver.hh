@@ -12,6 +12,7 @@ class MESIExPageDriver final : public EmulatedDriver
 {
   private:
     bool mapped = false;
+    void scheduleProbes(Process *proc);
     bool checkPages(Process *proc, Addr va, bool cxl, Addr first = 0) const;
 
   public:

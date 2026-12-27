@@ -32,6 +32,8 @@ machine(MachineType:Directory, "MESI_Ex memory interface")
  : MessageBuffer * requestToDir, network="From", virtual_network="0", vnet_type="request";
    MessageBuffer * deviceRequests, network="To";
    MessageBuffer * fromClient, network="From";
+   // Functional alias only. The SF remains the sole timing consumer.
+   MessageBuffer * cxlHostWrites;
    MessageBuffer * toClient, network="To";
    MessageBuffer * fromLocal, network="From";
    MessageBuffer * toLocal, network="To";
@@ -65,14 +67,16 @@ machine(MachineType:Directory, "MESI_Ex memory interface")
   void setAccessPermission(Addr addr, State state) {}
   void functionalRead(Addr addr, Packet *pkt) {
     assert(respondsTo(addr));
-    // A dirty victim leaves the exclusive LLC before this controller
-    // forwards it to requestToMemory. Inspect only the DRAM ingress.
+    // Once the last private/LLC copy is gone Ruby may query only the
+    // backing store. Follow the write through each queue up to memory.
     if (cxl_end == cxl_base) {
       if (!fromClient.functionalRead(pkt)) { functionalMemoryRead(pkt); }
     } else if (!isCxl(addr)) {
       if (!fromLocal.functionalRead(pkt)) { functionalMemoryRead(pkt); }
     } else {
-      functionalMemoryRead(pkt);
+      if (!cxlHostWrites.functionalRead(pkt) && !fromClient.functionalRead(pkt)) {
+        functionalMemoryRead(pkt);
+      }
     }
   }
   int functionalWrite(Addr addr, Packet *pkt) {

@@ -197,7 +197,11 @@ machine(MachineType:SnoopFilter, "CXL.mem device snoop filter")
         out_msg.Type := MemoryRequestType:MEMORY_WB;
         out_msg.DataBlk := in_msg.DataBlk;
         out_msg.Len := in_msg.Len;
-        out_msg.MessageSize := MessageSizeType:Writeback_Data;
+        // A byte-range device write is not an authoritative cache line.
+        // MemoryMsg.functionalRead treats Writeback_Data as a full line,
+        // including bytes outside Len. Until port acceptance the old
+        // backing line is the functional version. Timing uses Type/Len.
+        out_msg.MessageSize := MessageSizeType:Data;
       }
     }
   }

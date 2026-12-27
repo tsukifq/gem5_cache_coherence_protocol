@@ -353,6 +353,7 @@ def create_system(options, full_system, system, dma_ports, bootmem, ruby_system,
             responseFromMemory=MessageBuffer(),
             deviceRequests=MessageBuffer(),
             fromClient=MessageBuffer() if use_cxl else home.toBackend,
+            cxlHostWrites=home.toBackend if use_cxl else MessageBuffer(),
             toClient=MessageBuffer() if use_cxl else home.fromBackend,
         )
         suffix = str(index) if dual else ""

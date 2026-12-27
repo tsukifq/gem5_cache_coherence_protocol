@@ -70,6 +70,75 @@ MESIExPageDriver::checkPages(Process *proc, Addr va, bool cxl, Addr first) const
     return true;
 }
 
+// Deterministic replay through the functional system port after mapping.
+void
+MESIExPageDriver::scheduleProbes(Process *proc)
+{
+    const auto &p = params();
+    if (p.probe_schedule.empty())
+        return;
+    const bool cxl = p.placement == "dual-cxl";
+    fatal_if(!cxl && p.placement != "numa",
+             "Functional probes require a NUMA or dual-CXL test arena");
+    std::ifstream in(p.probe_schedule);
+    fatal_if(!in, "Cannot open NUMA probe schedule");
+    std::string line;
+    while (std::getline(in, line)) {
+        std::istringstream fields(line);
+        Tick when;
+        Addr delta;
+        unsigned size;
+        fatal_if(!(fields >> when >> delta >> size) || !size || size > 64 ||
+                 delta >= p.length || size > p.length - delta ||
+                 delta % 64 + size > 64 ||
+                 when <= curTick(), "Invalid NUMA probe");
+        int value = -1;
+        fields >> std::ws;
+        if (!fields.eof()) {
+            fatal_if(!(fields >> value) || size != 1,
+                     "Invalid NUMA test write");
+            // The dual-CXL test writes and restores only byte 63 of
+            // its first shared line. Keep the original DRAM P0 allowlist.
+            if (cxl) {
+                fatal_if(delta != 1024 + 63 || value < 0 || value > 255,
+                         "Invalid CXL test write");
+            } else {
+                fatal_if(delta % 4096 != 0x583 || (value != 0 && value != 90),
+                         "Invalid NUMA test write");
+            }
+            fields >> std::ws;
+            fatal_if(!fields.eof(), "Invalid NUMA write suffix");
+        }
+        Addr pa;
+        fatal_if(!proc->pTable->translate(p.vaddr + delta, pa),
+                 "Missing NUMA probe page");
+        auto *sys = proc->system;
+        auto probe = [sys, pa, size, value] {
+            auto request = std::make_shared<Request>(
+                pa, size, 0, Request::funcRequestorId);
+            Packet pkt(request, value < 0 ? MemCmd::ReadReq : MemCmd::WriteReq);
+            uint8_t bytes[64] = {};
+            if (value >= 0)
+                bytes[0] = value;
+            pkt.dataStatic(bytes);
+            pkt.setSuppressFuncError();
+            sys->getSystemPort().sendFunctional(&pkt);
+            constexpr char hex[] = "0123456789abcdef";
+            std::string data;
+            for (unsigned i = 0; i < size; ++i) {
+                data += hex[bytes[i] >> 4];
+                data += hex[bytes[i] & 15];
+            }
+            inform("%s %llu %#x %u %d %s", value < 0 ? "PROBE" : "POKE",
+                   curTick(), pa, size,
+                   int(pkt.isResponse() && !pkt.isError()), data);
+        };
+        schedule(new EventFunctionWrapper(probe, name()+".probe", true),
+                 when);
+    }
+    fatal_if(!in.eof(), "Malformed NUMA probe schedule");
+}
+
 int
 MESIExPageDriver::ioctl(ThreadContext *tc, unsigned req, Addr buf)
 {
@@ -112,7 +181,8 @@ MESIExPageDriver::mmap(ThreadContext *tc, Addr start, uint64_t length,
         fatal_if(ranges.size() != 3 || page != 4096 ||
                  p.cxl_base != devicePool * size || p.cxl_size != size ||
                  p.length != (dualCxl ? 65536 : 131072) ||
-                 !p.probe_schedule.empty(), "Invalid dual-socket CXL arena");
+                 (dualDram && !p.probe_schedule.empty()),
+                 "Invalid dual-socket CXL arena");
         int index = 0;
         for (const auto &range : ranges) {
             fatal_if(range.start() != index * size || range.size() != size ||
@@ -161,59 +231,7 @@ MESIExPageDriver::mmap(ThreadContext *tc, Addr start, uint64_t length,
             inform("%s page VA=%#x PA=%#x", numa ? "NUMA" : "TIER",
                    start + off, actual);
         }
-        // A deterministic replay probes the system port between clock edges.
-        // Only allow test writes to byte 3 of the guest's spill-test lines.
-        if (!p.probe_schedule.empty()) {
-            fatal_if(!numa, "Functional probes require the dual DRAM arena");
-            std::ifstream in(p.probe_schedule);
-            fatal_if(!in, "Cannot open NUMA probe schedule");
-            std::string line;
-            while (std::getline(in, line)) {
-                std::istringstream fields(line);
-                Tick when;
-                Addr delta;
-                unsigned size;
-                fatal_if(!(fields >> when >> delta >> size) || !size || size > 64 ||
-                         delta >= length || delta % 64 + size > 64 ||
-                         when <= curTick(), "Invalid NUMA probe");
-                int value = -1;
-                fields >> std::ws;
-                if (!fields.eof()) {
-                    fatal_if(!(fields >> value) || size != 1 ||
-                             delta % 4096 != 0x583 || (value != 0 && value != 90),
-                             "Invalid NUMA test write");
-                    fields >> std::ws;
-                    fatal_if(!fields.eof(), "Invalid NUMA write suffix");
-                }
-                Addr pa;
-                fatal_if(!proc->pTable->translate(start + delta, pa),
-                         "Missing NUMA probe page");
-                auto *sys = proc->system;
-                auto probe = [sys, pa, size, value] {
-                    auto request = std::make_shared<Request>(
-                        pa, size, 0, Request::funcRequestorId);
-                    Packet pkt(request, value < 0 ? MemCmd::ReadReq : MemCmd::WriteReq);
-                    uint8_t bytes[64] = {};
-                    if (value >= 0)
-                        bytes[0] = value;
-                    pkt.dataStatic(bytes);
-                    pkt.setSuppressFuncError();
-                    sys->getSystemPort().sendFunctional(&pkt);
-                    constexpr char hex[] = "0123456789abcdef";
-                    std::string data;
-                    for (unsigned i = 0; i < size; ++i) {
-                        data += hex[bytes[i] >> 4];
-                        data += hex[bytes[i] & 15];
-                    }
-                    inform("%s %llu %#x %u %d %s", value < 0 ? "PROBE" : "POKE",
-                           curTick(), pa, size,
-                           int(pkt.isResponse() && !pkt.isError()), data);
-                };
-                schedule(new EventFunctionWrapper(probe, name()+".probe", true),
-                         when);
-            }
-            fatal_if(!in.eof(), "Malformed NUMA probe schedule");
-        }
+        scheduleProbes(proc);
         mapped = true;
         return start;
     }
@@ -226,6 +244,8 @@ MESIExPageDriver::mmap(ThreadContext *tc, Addr start, uint64_t length,
     proc->memState->mapRegion(start, length, "cxl");
     proc->map(start, pa, length, true);
     fatal_if(!checkPages(proc, start, true, pa), "Invalid CXL page mapping");
+    if (dualCxl)
+        scheduleProbes(proc);
     mapped = true;
     return start;
 }

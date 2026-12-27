@@ -149,6 +149,7 @@ def attach_device(system, opts, credits, shared_home=None):
         responseFromMemory=MessageBuffer(),
         deviceRequests=MessageBuffer(),
         fromClient=MessageBuffer(),
+        cxlHostWrites=home.toBackend,
         toClient=MessageBuffer(),
     )
     ruby.backend2 = backend
@@ -268,6 +269,7 @@ def run(args, opts, binary, *, extra_args=(), setup_home=None, initialize_only=F
             cxl_size=SIZE,
             length=65536,
             placement="dual-cxl",
+            probe_schedule=str(getattr(args, "cxl_probes", None) or ""),
         ),
     ]
     for cpu in system.cpu:
