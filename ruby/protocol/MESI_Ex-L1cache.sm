@@ -42,8 +42,8 @@ machine(MachineType:L1Cache, "MESI_Ex private L1 with inclusive split L0")
  : CacheMemory * cache;
    bool read_downgrade := "False";
    bool owned := "False";
-   // In the dual-socket + CXL test only, the last pool has a separate
-   // Home which uses the existing S/A + BI protocol, never dirty sharing.
+   // Only the legacy three-Home test excludes its last pool from
+   // Owned. Zero lets the unified Home apply it to every host line.
    Addr cxl_start := 0;
    bool owner_migration := "False";
    bool lru_owner_migration := "False";

@@ -8,6 +8,8 @@
 | `cxl` | Home → CXL.mem 链路 → Snoop Filter → Directory → SimpleMemory 或 DRAM | 设备可读写自身内存并触发主机反向失效（BI） |
 | `mixed`（CPU 入口） | 按物理缓存行选择以上两条路径，分别连接两个内存控制器 | DMA 和 BI 限于 CXL 地址区间 |
 
+使用双 Socket、每路 4 核并同时访问普通 DRAM 与 CXL.mem 时，请从[双路统一配置与验证报告](results/numa-unified.md)开始。
+
 ## 快速运行
 
 在本仓库根目录执行。构建需要 Git、C++ 编译器、Python 3 开发头文件和 `python3-config`、zlib，以及 SCons 或 uv。如果本机没有 SCons，脚本用 uv 在项目内准备 Python 3.11 和 SCons 4.5.2。gem5 用 PATH 上的 `python3-config` 选择嵌入式 Python，必要时可用环境变量 `PYTHON_CONFIG` 指定。回归脚本使用 Python 3.9 以上版本。
@@ -125,6 +127,8 @@ python3 tests/numa_owner_migration_faults.py
 
 ### 双路共享 Home 和 LLC 的 CXL.mem 实验
 
+[验证报告和完整复现步骤](results/numa-unified.md)涵盖设备 BI、脏共享、迁移交接、LR/SC、共享 LLC 冲突和功能读写。[逐行记录](results/numa-unified-lines.csv)保留了主机交接、设备部分写和预留失效的时序与数据。
+
 [统一入口](configs/example/mesi_ex_unified.py)提供两个 Socket、每路 4 个 RiscvO3CPU，每路 32 KiB 排他式 LLC。两段 64 MiB DRAM 分别由 Home 0、1 负责，128 至 192 MiB 的 CXL.mem 也归 Home 1。CXL 区与第二路 DRAM 共享 LLC 的组和路，设备仍有独立 SF 与内存控制器。原三 Home 入口保留作回归。
 
 默认使用 Owned，`--policy` 可选 `owned`、`migrate`、`selective`、`lru`，分别对应不迁移、无条件迁移、读者数筛选和候选核 LRU 筛选。`--xor` 单独控制私有层索引。设备发起的 BI 会回收所有副本，脏主返回的数据必须等其他读者失效才能交给设备。纯主机事务暂存同址 BI，已经发出设备请求时通过 Retry 解除循环等待。
@@ -135,7 +139,9 @@ JOBS=6 ./tools/build riscv
 .build/gem5/build/RISCV_MESI_Ex/gem5.debug -d .build/unified-example configs/example/mesi_ex_unified.py --policy lru --rounds=16
 ```
 
-### 候选核 LRU 与双路 CXL 共存
+可选 `--bi-read-forward` 在后端确认整行写回后，直接将 BI 召回数据返回给对应的设备读。默认关闭。四种策略在线性索引下都缩短了设备测试时间，XOR 下部分组合的程序总周期略增。下节保留的是较早的独立 Home 实验。
+
+### 候选核 LRU 与独立 CXL Home 的历史对照
 
 双路普通 DRAM 在 `--owned` 基线上新增 `--lru-owner-migration`。Home 每轮脏共享最多交接一次。候选核用本地真实 LRU 排序判断是否为下一替换对象，冷拒绝保留读权限。Home 和候选分别默认支付两个周期。XOR 仍按需启用。
 

@@ -1,8 +1,9 @@
-"""Fixed correctness test: two DRAM homes plus a separate CXL home at socket 1.
+"""Legacy three-Home test and common two-socket device configuration.
 
 Run in-place from this overlay, via tests/numa_lru_cxl.py. The device
 partition has its own host victim bank and uses the existing I/S/A + BI
-protocol. This configuration is separate from the four-way DRAM study.
+protocol. The mesi_ex_unified entry point replaces the separate bank
+with a shared Home through the setup_home callback.
 """
 
 import argparse
