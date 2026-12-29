@@ -2,6 +2,8 @@
 
 本项目在 [gem5 v23.1.0.0](https://github.com/gem5/gem5/tree/bae34876780dfb2bc22b9151bfda1d39ee80cfb1) 上实现 MESI_Ex。三种模式共用一套 Ruby 三级缓存，私有 L1 包含 L0，末级 L2 与私有缓存之间采用排他策略。RISC-V 构建可在运行时切换内存模式。
 
+**[P1 阶段总结](results/p1-summary.md)** 汇总双路架构、CZ120 校准误差、已验证的一致性场景和模型边界。新增的 [Ruby 性能诊断](results/ruby-diagnosis.md)沿用 [P1 基线](https://github.com/tsukifq/gem5_cache_coherence_protocol/tree/e5382fbecfc7aca6fb3ed42deb4d0c29b0ea47ac)，默认每核仍允许 16 笔 Ruby 请求在途。
+
 | 模式 | 主机内存路径 | 设备主动访问 |
 |---|---|---|
 | `local`（默认） | Home → Directory → SimpleMemory 或 DRAM | 无设备端口 |
@@ -33,6 +35,16 @@ P1 提供 [CZ120 配置](configs/devices/cz120.json)、[校准方法和误差分
 ```
 
 此前的小缓存实验覆盖侧带读写与短时共享访问，详见[四个多线程基准的性能和一致性结果](results/numa-unified-bench.md)及[离线交互报告](results/numa-unified-bench.html)。
+
+### 复现 Ruby 性能诊断
+
+固定 CZ120、缓存和 CPU 时钟，仅把每核 Sequencer 上限从 16 提至 64，四个顺序内核的有效带宽达到原来的 1.84 至 2.03 倍。这组参数只在诊断中使用。可直接查看[实验设计](results/ruby-diagnosis.md)、[逐组数据](results/ruby-diagnosis.csv)或下载[离线交互图](results/ruby-diagnosis.html)。
+
+构建 `gem5.opt` 后，下列命令在独立目录运行 16 组实验，无需先跑完整的 P1 校准。
+
+```bash
+python3 tests/ruby_diagnosis.py --standalone --jobs 4
+```
 
 ## 快速运行
 
