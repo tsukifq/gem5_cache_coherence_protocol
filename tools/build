@@ -47,7 +47,9 @@ fi
 apply_gem5_patch tier-requests.patch
 apply_gem5_patch numa-telemetry.patch
 apply_gem5_patch numa-versions.patch
+apply_gem5_patch server-arena.patch
 apply_gem5_patch numa-buffers.patch
+apply_gem5_patch cxl-serialization.patch
 apply_gem5_patch ruby-xor-index.patch
 apply_gem5_patch ruby-lru-owner.patch
 # Only install the overlay. In particular, do not replace the entire Ruby tree.
@@ -79,4 +81,8 @@ if [[ -x .build/venv/bin/scons ]]; then
     export PATH="$root/.build/venv/bin:$PATH"
 fi
 cd "$gem5"
-exec scons --ignore-style --without-tcmalloc -j"${JOBS:-4}" "build/$target/gem5.debug"
+case "${VARIANT:-debug}" in
+    debug|opt) ;;
+    *) echo "VARIANT must be debug or opt" >&2; exit 2 ;;
+esac
+exec scons --ignore-style --without-tcmalloc -j"${JOBS:-4}" "build/$target/gem5.${VARIANT:-debug}"

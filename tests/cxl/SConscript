@@ -2,6 +2,7 @@ Import('*')
 
 if env['CONF']['PROTOCOL'] in ('MESI_Ex', 'MESI_Three_Level'):
     DebugFlag('TierRequests')
+    DebugFlag('ServerArena')
     DebugFlag('NumaTransactions')
     if env['CONF']['USE_RISCV_ISA']:
         SimObject('MESIExPageDriver.py', sim_objects=['MESIExPageDriver'])

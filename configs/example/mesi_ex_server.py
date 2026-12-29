@@ -1,0 +1,106 @@
+"""Server-cache experiments on the two-Home MESI_Ex machine."""
+
+import argparse
+from pathlib import Path
+
+from m5.defines import buildEnv
+from m5.util import addToPath
+
+addToPath(str(Path(__file__).resolve().parent))
+from mesi_ex_numa_cxl import hardware, run
+from mesi_ex_unified import setup_home
+
+
+def setup(system, opts):
+    home = setup_home(system, opts)
+    for q in (home.toBackend, home.fromBackend):
+        q.cxl_data_service = f"{opts.service}ns"
+        q.cxl_control_service = "1ns"
+    for i in range(2):
+        bank = getattr(system.ruby, f"home{i}")
+        bank.home_latency = 6
+    for i in range(8):
+        l1 = getattr(system.ruby, f"l1_cntrl{i}")
+        l1.l1_request_latency = 4
+        l1.l1_response_latency = 4
+    return home
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--binary", type=Path, required=True)
+    p.add_argument("--benchmark-size", type=int, required=True)
+    p.add_argument("--rounds", type=int, default=1)
+    p.add_argument(
+        "--placement", choices=("dram", "dram1", "cxl", "split"), required=True
+    )
+    p.add_argument("--activity", choices=("clean", "stream"), default="clean")
+    p.add_argument(
+        "--policy", choices=("owned", "migrate", "selective", "lru"), default="owned"
+    )
+    p.add_argument("--xor", action="store_true")
+    p.add_argument("--bench-offset", type=int, default=0)
+    p.add_argument("--bench-lines", type=int, default=0)
+    p.add_argument("--gap", type=int, default=64)
+    p.add_argument("--depth", type=int, default=8)
+    p.add_argument("--credits", type=int, default=64)
+    p.add_argument("--frontend", type=int, default=43)
+    p.add_argument("--socket-latency", type=int, default=34)
+    p.add_argument("--cxl-latency", type=int, default=73)
+    p.add_argument("--service", type=int, default=4)
+    p.add_argument("--bi-read-forward", action="store_true")
+    p.add_argument(
+        "--compact", action="store_true", help="Additional capacity-pressure experiment"
+    )
+    a = p.parse_args()
+    if (
+        buildEnv["PROTOCOL"] != "MESI_Ex"
+        or not a.binary.is_file()
+        or not 1 <= a.depth <= 16
+        or not a.depth <= a.credits <= 64
+        or min(
+            a.gap,
+            a.rounds,
+            a.benchmark_size,
+            a.service,
+            a.frontend,
+            a.socket_latency,
+            a.cxl_latency,
+        )
+        < 1
+    ):
+        p.error("Invalid workload or server parameters")
+    if a.activity == "stream":
+        if (
+            a.placement not in ("cxl", "split")
+            or a.bench_offset % 64
+            or a.bench_offset < (2 << 20 if a.placement == "split" else 0)
+            or not 1 <= a.bench_lines <= ((4 << 20) - a.bench_offset) // 64
+        ):
+            p.error("Device reads must stay in mapped CXL memory")
+    elif a.bench_lines or a.bench_offset or a.bi_read_forward:
+        p.error("Device options require --activity stream")
+    a.no_window_trace = True
+    opts = hardware(a)
+    opts.server = True
+    opts.mem_type = "DDR5_4400_4x8"
+    opts.l0i_size = opts.l0d_size = "32KiB"
+    opts.l0i_assoc = opts.l0d_assoc = 8
+    opts.l1d_size = "64KiB" if a.compact else "512KiB"
+    opts.l1d_assoc = 8
+    opts.l2_size = "256KiB" if a.compact else "16MiB"
+    opts.l2_assoc = 16
+    opts.socket_width = 32
+    opts.frontend = a.frontend
+    opts.service = a.service
+    opts.socket_link_latency = a.socket_latency
+    opts.owner_migration = a.policy == "migrate"
+    opts.selective_owner_migration = a.policy == "selective"
+    opts.lru_owner_migration = a.policy == "lru"
+    opts.l1_xor_index = a.xor
+    opts.bi_read_forward = a.bi_read_forward
+    run(a, opts, a.binary.resolve(), setup_home=setup)
+
+
+if __name__ == "__m5_main__":
+    main()

@@ -48,7 +48,7 @@ class DualSocket(BaseTopology):
         # Keep the same endpoint routers and pipelined local links as Crossbar.
         # The two hubs have the lowest router IDs. Topology.cc assigns output
         # ports in destination ID order, making throttle00 on each hub the
-        # inter-socket output. All vnets share its 16 B/cycle in each direction.
+        # inter-socket output. All vnets share the configured per-direction width.
         hubs = [Router(router_id=i) for i in range(2)]
         routers = list(hubs)
         links, endpoints = [], []
@@ -61,7 +61,7 @@ class DualSocket(BaseTopology):
                     src_node=src,
                     dst_node=dst,
                     latency=latency,
-                    bandwidth_factor=16,
+                    bandwidth_factor=getattr(options, "socket_width", 16),
                 )
             )
 
@@ -75,6 +75,7 @@ class DualSocket(BaseTopology):
                         ext_node=controller,
                         int_node=endpoint,
                         latency=options.link_latency,
+                        bandwidth_factor=getattr(options, "socket_width", 16),
                     )
                 )
                 connect(endpoint, hub, options.link_latency)

@@ -14,6 +14,8 @@
 namespace gem5
 {
 
+static constexpr Addr StreamPageBytes = 4096;
+
 MESIExDevice::MESIExDevice(const Params &p)
     : ClockedObject(p), port(*this), requestor(p.system->getRequestorId(this)),
       step([this] { issue(); }, name() + ".issue"),
@@ -43,13 +45,18 @@ MESIExDevice::startup()
                  p.bench_offset % 64 || p.bench_offset >= span ||
                  p.bench_lines > (span - p.bench_offset) / 64,
                  "Invalid shared benchmark range");
+    } else if (mode == "stream") {
+        fatal_if(!p.bench_lines || p.bench_offset % 64 ||
+                 p.bench_lines > p.cxl_size / 64 ||
+                 !p.bench_gap || p.bench_gap > MaxTick / clockPeriod(),
+                 "Invalid CXL stream range or interval");
     } else {
         fatal_if(p.bench_offset || p.bench_lines,
-                 "Application range requires shared benchmark mode");
+                 "Application range requires shared or stream mode");
     }
     if (mode != "none") {
         fatal_if((mode != "idle" && mode != "dma" && mode != "bi" &&
-                  mode != "read" && mode != "shared") ||
+                  mode != "read" && mode != "shared" && mode != "stream") ||
                  !p.cxl_base, "Invalid CXL benchmark setup");
         return; // No mailbox polling, including during guest initialization.
     }
@@ -82,6 +89,10 @@ MESIExDevice::startBench()
     inform("CXL bench start mode=%s tick=%llu", p.bench_mode, curTick());
     if (p.bench_mode == "idle")
         return;
+    if (p.bench_mode == "stream") {
+        startStream();
+        return;
+    }
 
     // Shared reads target the application's own lines. The other modes
     // use either the primed or the untouched disjoint sideband array.
@@ -113,9 +124,115 @@ MESIExDevice::startBench()
 }
 
 void
+MESIExDevice::startStream()
+{
+    // The benchmark mapping stays fixed throughout the kernel. Translate
+    // each page once, including both partially covered boundary pages.
+    const auto &p = params();
+    auto *pt = p.process->pTable;
+    const Addr start = Addr(0x40000000) + p.bench_offset;
+    const Addr end = start + Addr(64) * p.bench_lines;
+    fatal_if(pt->pageSize() != StreamPageBytes || p.cxl_size < StreamPageBytes,
+             "Invalid page size or CXL stream pool");
+    std::set<Addr> seen;
+    for (Addr va = start - start % StreamPageBytes; va < end;
+         va += StreamPageBytes) {
+        const auto *pte = pt->lookup(va);
+        Addr pa;
+        fatal_if(!pte || !pt->translate(va, pa) || pa % StreamPageBytes ||
+                 (pte->flags & (EmulationPageTable::Uncacheable |
+                                EmulationPageTable::ReadOnly)) ||
+                 pa < p.cxl_base ||
+                 pa - p.cxl_base > p.cxl_size - StreamPageBytes ||
+                 !seen.insert(pa).second,
+                 "Invalid CXL stream mapping at VA=%#x", va);
+        stream.pages.push_back(pa);
+    }
+    phase = Phase::Stream;
+    stream.ready = curTick();
+    inform("CXL batch id=%llu tick=%llu lanes=%u",
+           sequence, curTick(), p.bench_lines);
+    advanceStream();
+}
+
+Addr
+MESIExDevice::streamAddr(uint64_t index) const
+{
+    const auto &p = params();
+    const Addr delta = p.bench_offset % StreamPageBytes +
+                       64 * (index % p.bench_lines);
+    return stream.pages.at(delta / StreamPageBytes) + delta % StreamPageBytes;
+}
+
+bool
+MESIExDevice::traceStream(uint64_t index) const
+{
+    return !params().bench_trace_limit || index < params().bench_trace_limit;
+}
+
+void
+MESIExDevice::stopBench()
+{
+    fatal_if(phase != Phase::Stream || stream.stopped,
+             "Expected a running CXL stream");
+    stream.stopped = true;
+    if (step.scheduled())
+        deschedule(step);
+    // A rejected offer is still ours. Its eventual recvReqRetry cannot
+    // issue another read after workend. Accepted packets must all return.
+    if (pending) {
+        inform("CXL stream cancel id=%llu index=%llu tick=%llu PA=%#x",
+               sequence, offer.index, curTick(), offer.addr);
+        delete pending;
+        pending = nullptr;
+    }
+    inform("CXL stream stop tick=%llu issued=%llu returned=%llu active=%u",
+           curTick(), stream.issued, stream.returned, outstanding.size());
+    advanceStream();
+}
+
+void
+MESIExDevice::advanceStream()
+{
+    fatal_if(stream.returned + outstanding.size() != stream.issued,
+             "Lost CXL stream transaction");
+    if (stream.stopped) {
+        if (!outstanding.empty())
+            return;
+        fatal_if(pending || step.scheduled() || stream.drained,
+                 "Invalid CXL stream drain");
+        if (watchdog.scheduled())
+            deschedule(watchdog);
+        stream.drained = true;
+        inform("CXL bench complete mode=stream tick=%llu count=%llu",
+               curTick(), stream.returned);
+        inform("CXL stream summary issued=%llu returned=%llu peak=%u "
+               "blocked=%llu checksum=%llu latency_sum=%llu latency_max=%llu",
+               stream.issued, stream.returned, stream.peak, stream.blocked,
+               checksum, stream.latencySum, stream.latencyMax);
+        return;
+    }
+    if (pending || step.scheduled() || outstanding.size() >= params().depth)
+        return;
+    // Strict cyclic order, even when there are fewer lines than credits.
+    // The completing packet will recheck the head if this line is busy.
+    const Addr addr = streamAddr(stream.issued);
+    for (const auto &entry : outstanding) {
+        if (entry.second.addr == addr)
+            return;
+    }
+    schedule(step, std::max(nextCycle(), stream.ready));
+}
+
+void
 MESIExDevice::issue()
 {
     assert(!pending);
+    if (phase == Phase::Stream) {
+        assert(!stream.stopped && curTick() >= stream.ready);
+        send(streamAddr(stream.issued), true, 8, 0, stream.issued);
+        return;
+    }
     if (params().cxl_base && !base && benchLines.empty()) {
         auto *pt = params().process->pTable;
         const Addr va = params().vaddr;
@@ -212,7 +329,7 @@ MESIExDevice::pump()
 
 void
 MESIExDevice::send(Addr addr, bool read, unsigned size, uint64_t data,
-                   unsigned index)
+                   uint64_t index)
 {
     assert(!pending && (addr & 63) + size <= 64);
     fatal_if(addr < params().cxl_base ||
@@ -232,27 +349,44 @@ MESIExDevice::send(Addr addr, bool read, unsigned size, uint64_t data,
 void
 MESIExDevice::retry()
 {
+    if (phase == Phase::Stream && stream.stopped)
+        return;
     assert(pending && outstanding.size() < params().depth);
     checkProgress();
     // A rejected packet owns the port until recvReqRetry. Ruby can call
     // retry before delivering the response that freed a sequencer credit.
     if (!port.sendTimingReq(pending)) {
-        inform("CXL blocked id=%llu index=%u tick=%llu PA=%#x",
-               sequence, offer.index, curTick(), offer.addr);
+        if (phase == Phase::Stream)
+            ++stream.blocked;
+        if (phase != Phase::Stream || traceStream(offer.index))
+            inform("CXL blocked id=%llu index=%llu tick=%llu PA=%#x",
+                   sequence, offer.index, curTick(), offer.addr);
         return;
     }
     offer.issued = curTick();
     const bool inserted = outstanding.emplace(pending, offer).second;
     fatal_if(!inserted, "Duplicate DMA packet");
     pending = nullptr;
-    if (phase == Phase::Vector) {
+    if (phase == Phase::Stream) {
+        fatal_if(offer.index != stream.issued || curTick() < stream.ready,
+                 "Out-of-order CXL stream issue");
+        if (traceStream(offer.index))
+            inform("CXL issued id=%llu index=%llu tick=%llu PA=%#x size=8 "
+                   "read=1 ready=%llu", sequence, offer.index, curTick(),
+                   offer.addr, stream.ready);
+        ++stream.issued;
+        stream.peak = std::max(stream.peak, unsigned(outstanding.size()));
+        stream.ready = clockEdge(params().bench_gap);
+        fatal_if(stream.ready <= curTick(), "CXL stream interval overflow");
+        advanceStream();
+    } else if (phase == Phase::Vector) {
         unsigned i = offer.index % lanes.size();
         auto &lane = lanes[i];
         assert(!lane.busy && lane.next == offer.index);
         lane.busy = true;
         lane.next += lanes.size();
         cursor = (i + 1) % lanes.size();
-        inform("CXL issued id=%llu index=%u tick=%llu PA=%#x size=%u "
+        inform("CXL issued id=%llu index=%llu tick=%llu PA=%#x size=%u "
                "read=%d ready=%llu", sequence, offer.index, curTick(),
                offer.addr, offer.size, int(offer.read), lane.ready);
         if (outstanding.size() < params().depth)
@@ -269,11 +403,11 @@ MESIExDevice::checkProgress()
         const auto &tx = item.second;
         oldest = std::min(oldest, tx.issued);
         fatal_if(curTick() - tx.issued > limit,
-                 "CXL DMA timeout id=%llu index=%u PA=%#x",
+                 "CXL DMA timeout id=%llu index=%llu PA=%#x",
                  sequence, tx.index, tx.addr);
     }
     fatal_if(pending && curTick() - offer.issued > limit,
-             "CXL retry timeout id=%llu index=%u", sequence, offer.index);
+             "CXL retry timeout id=%llu index=%llu", sequence, offer.index);
     if (phase == Phase::Vector) {
         for (const auto &lane : lanes) {
             if (lane.busy || lane.next >= count)
@@ -299,8 +433,27 @@ MESIExDevice::receive(PacketPtr pkt)
     const auto tx = it->second;
     fatal_if(pkt->getAddr() != tx.addr || pkt->getSize() != tx.size ||
              pkt->isRead() != tx.read || pkt->isWrite() == tx.read,
-             "Mismatched DMA response id=%llu index=%u", sequence, tx.index);
+             "Mismatched DMA response id=%llu index=%llu", sequence, tx.index);
     outstanding.erase(it);
+    if (phase == Phase::Stream) {
+        fatal_if(!tx.read || tx.size != 8 || tx.index >= stream.issued ||
+                 tx.addr != streamAddr(tx.index) || curTick() <= tx.issued,
+                 "Invalid CXL stream response index=%llu", tx.index);
+        const Tick latency = curTick() - tx.issued;
+        fatal_if(latency > MaxTick - stream.latencySum,
+                 "CXL stream latency counter overflow");
+        stream.latencySum += latency;
+        stream.latencyMax = std::max(stream.latencyMax, latency);
+        const uint64_t result = pkt->getLE<uint64_t>();
+        checksum ^= result;
+        ++stream.returned;
+        if (traceStream(tx.index))
+            inform("CXL returned id=%llu index=%llu tick=%llu PA=%#x value=%llu",
+                   sequence, tx.index, curTick(), tx.addr, result);
+        delete pkt;
+        advanceStream();
+        return true;
+    }
     Cycles delay(1);
     if (phase == Phase::Poll) {
         if (pkt->getLE<uint64_t>() == sequence)
@@ -321,11 +474,11 @@ MESIExDevice::receive(PacketPtr pkt)
         // would miss swapped replies or pairs of identical errors.
         fatal_if(tx.read && params().bench_mode == "read" &&
                  result != 0xabcdef1200000000ULL + tx.index,
-                 "Stale CXL benchmark read index=%u PA=%#x value=%#x",
+                 "Stale CXL benchmark read index=%llu PA=%#x value=%#x",
                  tx.index, tx.addr, result);
         if (tx.read)
             checksum ^= result;
-        inform("CXL returned id=%llu index=%u tick=%llu PA=%#x value=%llu",
+        inform("CXL returned id=%llu index=%llu tick=%llu PA=%#x value=%llu",
                sequence, tx.index, curTick(), tx.addr, result);
         if (--remaining == 0) {
             fatal_if(!outstanding.empty() || pending, "Undrained DMA batch");

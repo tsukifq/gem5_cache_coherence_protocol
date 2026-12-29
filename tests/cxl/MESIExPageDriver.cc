@@ -7,8 +7,10 @@
 #include <climits>
 #include <fstream>
 #include <memory>
+#include <numeric>
 #include <set>
 #include <sstream>
+#include <utility>
 
 #include "arch/riscv/linux/linux.hh"
 #include "base/logging.hh"
@@ -16,6 +18,8 @@
 #include "mem/page_table.hh"
 #include "mem/packet.hh"
 #include "mem/physical.hh"
+#include "mem/se_translating_port_proxy.hh"
+#include "sim/byteswap.hh"
 #include "sim/fd_entry.hh"
 #include "sim/eventq.hh"
 #include "sim/process.hh"
@@ -140,8 +144,71 @@ MESIExPageDriver::scheduleProbes(Process *proc)
 }
 
 int
+MESIExPageDriver::initializeRing(ThreadContext *tc, Addr buf)
+{
+    // One pre-run initialization for the original server mmap only. The
+    // guest supplies a line count, never a destination or physical address.
+    auto *proc = tc->getProcessPtr();
+    const auto &p = params();
+    if (!mapped || serverProcess != proc || p.vaddr != 0x40000000 ||
+        p.length != (4ULL << 20) || serverFrames.size() != 1024)
+        return -ENOTTY;
+    if (initialized)
+        return -EEXIST;
+    SETranslatingPortProxy proxy(tc, SETranslatingPortProxy::Never);
+    uint64_t lines;
+    if (!buf || buf % sizeof(lines) ||
+        !proxy.tryReadBlob(buf, &lines, sizeof(lines)))
+        return -EFAULT;
+    lines = letoh(lines);
+    if (lines < 8 || lines % 8 || lines > p.length / 64)
+        return -EINVAL;
+    // Check every translation before writing anything. Never follow a
+    // replacement mapping or allocate a page on behalf of the caller.
+    for (size_t i = 0; i < serverFrames.size(); ++i) {
+        const Addr va = p.vaddr + i * 4096;
+        const auto *pte = proc->pTable->lookup(va);
+        Addr pa;
+        if (!pte || (pte->flags & (EmulationPageTable::Uncacheable |
+                                   EmulationPageTable::ReadOnly)) ||
+            !proc->pTable->translate(va, pa) || pa != serverFrames[i])
+            return -EFAULT;
+    }
+
+    // Shuffle positions 1..N-1 with a fixed xorshift32 stream, leaving
+    // line zero as the entry point of a single Hamiltonian cycle.
+    std::vector<uint32_t> order(lines);
+    std::iota(order.begin(), order.end(), 0U);
+    uint32_t seed = 0x12345678;
+    for (uint32_t i = lines - 1; i > 1; --i) {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        std::swap(order[i], order[1 + seed % i]);
+    }
+    const Addr first = (p.length - 64 * lines) / 2;
+    const Addr base = p.vaddr + first;
+    for (uint32_t i = 0; i < lines; ++i) {
+        const Addr off = first + 64 * order[i];
+        const Addr pa = serverFrames[off / 4096] + off % 4096;
+        uint64_t words[8];
+        words[0] = htole(base + 64 * order[(i + 1) % lines]);
+        for (unsigned j = 1; j < 8; ++j)
+            words[j] = htole(uint64_t(8 * order[i] + j));
+        // Use the same functional port as the SE loader. This generates
+        // no timing requests and allocates no lines in the CPU caches.
+        proc->system->physProxy.writeBlob(pa, words, sizeof(words));
+    }
+    initialized = true;
+    inform("SERVER ring VA=%#x lines=%llu", base, lines);
+    return 0;
+}
+
+int
 MESIExPageDriver::ioctl(ThreadContext *tc, unsigned req, Addr buf)
 {
+    if (req == 0xc702)
+        return initializeRing(tc, buf);
     if (req != 0xc701)
         return -ENOTTY;
     // The application must fault in every anonymous page itself.
@@ -179,12 +246,16 @@ MESIExPageDriver::mmap(ThreadContext *tc, Addr start, uint64_t length,
                        p.placement == "bench-dram1" ||
                        p.placement == "bench-split" ||
                        p.placement == "bench-cxl";
-    const int devicePool = (dualCxl || bench) ? 2 : 1;
-    if (dualCxl || dualDram || bench) {
+    const bool server = p.placement == "server-dram" ||
+                        p.placement == "server-dram1" ||
+                        p.placement == "server-split" ||
+                        p.placement == "server-cxl";
+    const int devicePool = (dualCxl || bench || server) ? 2 : 1;
+    if (dualCxl || dualDram || bench || server) {
         constexpr Addr size = 64ULL << 20;
         fatal_if(ranges.size() != 3 || page != 4096 ||
                  p.cxl_base != devicePool * size || p.cxl_size != size ||
-                 (!bench && p.length != (dualCxl ? 65536 : 131072)) ||
+                 (!bench && !server && p.length != (dualCxl ? 65536 : 131072)) ||
                  (!dualCxl && !p.probe_schedule.empty()),
                  "Invalid dual-socket CXL arena");
         int index = 0;
@@ -194,34 +265,46 @@ MESIExPageDriver::mmap(ThreadContext *tc, Addr start, uint64_t length,
                      "Invalid dual-socket CXL physical pool");
             ++index;
         }
-        if (bench) {
-            // Keep subsequent anonymous allocations independent of placement.
-            // Both guests map all three regions. Only the tier guest uses
-            // the third 64 KiB for sideband traffic.
-            constexpr Addr half = 65536;
-            fatal_if(start != 0x40000000 || length != 3 * half,
+        if (bench || server) {
+            // Small benchmarks have a third 64 KiB for sideband traffic.
+            // The server arena consists entirely of application data.
+            const Addr half = server ? (2ULL << 20) : 65536;
+            fatal_if(start != 0x40000000 || length != (server ? 2 : 3) * half,
                      "Invalid unified benchmark arena");
-            // For the single-Home control preserve the low physical bits
-            // of the all-CXL mapping, including across the 64 KiB boundary.
-            const bool single = p.placement == "bench-dram1";
-            const Addr local = single ? 2 * half : half;
-            if (se->freeMemSize(0) <= half || se->freeMemSize(1) <= local ||
-                se->freeMemSize(2) <= 3 * half)
+            const bool single = p.placement == "bench-dram1" ||
+                                p.placement == "server-dram1";
+            const bool split = p.placement == "bench-split" ||
+                               p.placement == "server-split";
+            const bool allCxl = p.placement == "bench-cxl" ||
+                                p.placement == "server-cxl";
+            // SE allocates the ELF and stacks from pool 0. Pad up to a
+            // 4 MiB boundary, then reserve a complete arena in each pool
+            // even when unused. Keep subsequent allocations identical.
+            const Addr used = size - se->freeMemSize(0);
+            const Addr padding = server ? (length - used % length) % length : 0;
+            const Addr first = server ? length : half;
+            const Addr second = (server || single) ? 2 * half : half;
+            if (se->freeMemSize(0) <= padding + first ||
+                se->freeMemSize(1) <= second || se->freeMemSize(2) <= length)
                 return -ENOMEM;
-            const Addr dram0 = se->allocPhysPages(half / page, 0);
-            const Addr dram1 = se->allocPhysPages(local / page, 1);
-            const Addr cxl = se->allocPhysPages(3 * half / page, 2);
-            fatal_if(dram0 + half > size || dram1 != size || cxl != 2 * size,
+            const Addr dram0 =
+                se->allocPhysPages((padding + first) / page, 0) + padding;
+            const Addr dram1 = se->allocPhysPages(second / page, 1);
+            const Addr cxl = se->allocPhysPages(length / page, 2);
+            fatal_if(dram0 + first > size || (server && dram0 % length) ||
+                     dram1 != size || cxl != 2 * size,
                      "Unexpected unified benchmark pool allocation");
             proc->memState->mapRegion(start, length, "tier");
             std::set<Addr> frames;
             for (Addr off = 0; off < length; off += page) {
-                const bool device = off >= 2 * half ||
-                    p.placement == "bench-cxl" ||
-                    (off >= half && p.placement == "bench-split");
-                const Addr pa = device ? cxl + off :
-                    single ? dram1 + off :
-                    (off < half ? dram0 + off : dram1 + (off - half));
+                // Preserve all 22 low PA bits across server placements.
+                // The small split-DRAM baseline packs its upper half at
+                // the start of pool 1, as in earlier releases.
+                Addr pa = dram0 + off;
+                if (allCxl || off >= 2 * half || (split && off >= half))
+                    pa = cxl + off;
+                else if (single || off >= half)
+                    pa = dram1 + ((server || single) ? off : off - half);
                 proc->map(start + off, pa, page, true);
                 const auto *pte = proc->pTable->lookup(start + off);
                 Addr actual;
@@ -232,7 +315,11 @@ MESIExPageDriver::mmap(ThreadContext *tc, Addr start, uint64_t length,
                          !frames.insert(actual).second,
                          "Invalid unified benchmark translation");
                 inform("TIER page VA=%#x PA=%#x", start + off, actual);
+                if (server)
+                    serverFrames.push_back(actual);
             }
+            if (server)
+                serverProcess = proc;
             mapped = true;
             return start;
         }

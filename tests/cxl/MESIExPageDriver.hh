@@ -1,6 +1,8 @@
 #ifndef __CPU_TESTERS_MESI_EX_PAGE_DRIVER_HH__
 #define __CPU_TESTERS_MESI_EX_PAGE_DRIVER_HH__
 
+#include <vector>
+
 #include "params/MESIExPageDriver.hh"
 #include "sim/emul_driver.hh"
 
@@ -12,6 +14,10 @@ class MESIExPageDriver final : public EmulatedDriver
 {
   private:
     bool mapped = false;
+    Process *serverProcess = nullptr;
+    std::vector<Addr> serverFrames;
+    bool initialized = false;
+    int initializeRing(ThreadContext *tc, Addr buf);
     void scheduleProbes(Process *proc);
     bool checkPages(Process *proc, Addr va, bool cxl, Addr first = 0) const;
 

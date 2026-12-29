@@ -1,0 +1,43 @@
+--- a/src/mem/ruby/system/Sequencer.cc
++++ b/src/mem/ruby/system/Sequencer.cc
+@@ -65,6 +65,9 @@
+ #include "mem/ruby/slicc_interface/RubyRequest.hh"
+ #include "mem/ruby/slicc_interface/RubySlicc_Util.hh"
+ #include "mem/ruby/system/RubySystem.hh"
++#if defined(PROTOCOL_MESI_Ex) || defined(PROTOCOL_MESI_Three_Level)
++#include "debug/ServerArena.hh"
++#endif
+ #include "sim/system.hh"
+
+ namespace gem5
+@@ -808,6 +811,30 @@
+         testerSenderState->subBlock.mergeFrom(data);
+     }
+
++#if defined(PROTOCOL_MESI_Ex) || defined(PROTOCOL_MESI_Three_Level)
++    // One RV64 scalar per completed data packet, including merged requests.
++    // An AMO records its updated word, a failed SC records zero.
++    if (DTRACE(ServerArena) && type != RubyRequestType_IFETCH &&
++        !pkt->isFlush() && pkt->req->hasVaddr() &&
++        pkt->req->getVaddr() >= 0x40000000 &&
++        pkt->req->getVaddr() < 0x40400000) {
++        const bool modify = pkt->isAtomicOp() || pkt->req->isSwap();
++        const int op = !llscSuccess ? 2 : modify ? 3 : int(pkt->isWrite());
++        uint64_t payload = 0;
++        if (llscSuccess) {
++            const auto *bytes = modify ?
++                data.getData(getOffset(request_address), pkt->getSize()) :
++                pkt->getConstPtr<uint8_t>();
++            for (unsigned i = 0; i < pkt->getSize() && i < 8; ++i)
++                payload |= uint64_t(bytes[i]) << (8 * i);
++        }
++        DPRINTFR(ServerArena, "ARENA %llu %llu %d %#x %#x %d %d %#x\n",
++                 curTick(), srequest->issue_time * clockPeriod(), m_version,
++                 pkt->req->getVaddr(), request_address, pkt->getSize(),
++                 op, payload);
++    }
++#endif
++
+     RubySystem *rs = m_ruby_system;
+     if (RubySystem::getWarmupEnabled()) {
+         assert(pkt->req);

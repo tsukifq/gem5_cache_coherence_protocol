@@ -230,10 +230,12 @@ machine(MachineType:SnoopFilter, "CXL.mem device snoop filter")
     }
   }
   action(acceptDevice, "ad", desc="Remember local initiator") {
+    DPRINTF(NumaTransactions, "DEV_GRANT %llu %#x\n", clockEdge(), address);
     peek(device_in, RequestMsg) { record(address).Device := in_msg.Requestor; }
     device_in.dequeue(clockEdge());
   }
   action(deviceData, "dd", desc="Return data to local device") {
+    DPRINTF(NumaTransactions, "DEV_REPLY %llu %#x\n", clockEdge(), address);
     peek(memory_in, MemoryMsg) {
       enqueue(device_out, ResponseMsg, filter_latency) {
         out_msg.addr := address;
@@ -261,6 +263,7 @@ machine(MachineType:SnoopFilter, "CXL.mem device snoop filter")
     stall_and_wait(host_in, address);
   }
   action(forwardData, "fwd", desc="Bypass a redundant device-memory read after ACK") {
+    DPRINTF(NumaTransactions, "DEV_FORWARD %llu %#x\n", clockEdge(), address);
     peek(host_in, CXLMsg) {
       assert(bi_read_forward && in_msg.Type == CXLType:BIRspData);
       assert(in_msg.addr == address);

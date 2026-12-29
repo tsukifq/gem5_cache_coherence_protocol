@@ -12,11 +12,21 @@
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#ifdef SERVER_PROBE
+#include <sys/ioctl.h>
+#endif
 
+#ifdef SERVER_BENCH
+enum { HALF = 2 * 1024 * 1024, LINE_SIZE = 64 };
+#else
 enum { HALF = 65536, LINES = 256, LINE_SIZE = 64 };
+#endif
 static unsigned char *mapping;
 
-#ifdef NUMA_BENCH
+#ifdef SERVER_BENCH
+#define ARENA_DEVICE "cxl0"
+enum { MAP_BYTES = 2 * HALF };
+#elif defined(NUMA_BENCH)
 // Exactly two DRAM pools. Never reserve a device sideband area here.
 #define ARENA_DEVICE "numa"
 enum { MAP_BYTES = 2 * HALF };
@@ -36,13 +46,22 @@ void *tier_arena(size_t bytes)
     }
     void *base = (void *)0x40000000;
     void *p = mmap(base, MAP_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+#ifdef SERVER_PROBE
+    // Functional initialization by the SE driver keeps the CPU caches cold.
+    uint64_t lines = bytes / LINE_SIZE;
+    if (p == base && ioctl(fd, 0xc702, &lines) != 0) {
+        perror("probe initialization");
+        close(fd);
+        return NULL;
+    }
+#endif
     close(fd);
     if (p != base) {
         fprintf(stderr, "Unexpected tier mapping %p\n", p);
         return NULL;
     }
     mapping = p;
-    // Center the work set on the 64 KiB boundary. Each half consists
+    // Center the work set on the mapping split. Each half consists
     // of complete cache lines even for arrays smaller than one page.
     void *arena = mapping + HALF - bytes / 2;
     printf("ARENA base=%p bytes=%zu\n", arena, bytes);

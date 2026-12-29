@@ -205,7 +205,16 @@ def connect(system, opts, credits, *, setup_home=None):
     for i, directory in enumerate([*dirs, ruby.backend2]):
         region = system.mem_ranges[i]
         directory.addr_ranges = [region]
-        controller = MemCtrl(dram=DDR3_1600_8x8(range=region))
+        if getattr(opts, "server", False):
+            from m5.objects import DDR5_4400_4x8
+
+            controller = MemCtrl(
+                dram=DDR5_4400_4x8(range=region),
+                static_frontend_latency=f"{opts.frontend}ns",
+                static_backend_latency="10ns",
+            )
+        else:
+            controller = MemCtrl(dram=DDR3_1600_8x8(range=region))
         controller.port = directory.memory_out_port
         controllers.append(controller)
     system.mem_ctrls = controllers
@@ -241,6 +250,8 @@ def main():
 def run(args, opts, binary, *, extra_args=(), setup_home=None, initialize_only=False):
     exe = str(binary)
     bench = bool(getattr(args, "placement", None))
+    server = getattr(opts, "server", False)
+    streaming = server and args.activity == "stream"
     system = System(
         exit_on_work_items=bench,
         cpu=[RiscvO3CPU(cpu_id=i, socket_id=i // 4) for i in range(8)],
@@ -264,8 +275,8 @@ def run(args, opts, binary, *, extra_args=(), setup_home=None, initialize_only=F
                 vaddr=0x40000000,
                 cxl_base=BASE,
                 cxl_size=SIZE,
-                length=3 * 65536,
-                placement="bench-" + args.placement,
+                length=4 << 20 if server else 3 * 65536,
+                placement=("server-" if server else "bench-") + args.placement,
             )
         ]
     else:
@@ -302,9 +313,11 @@ def run(args, opts, binary, *, extra_args=(), setup_home=None, initialize_only=F
         cxl_size=opts.mem_size,
         depth=args.depth,
     )
-    if bench and args.activity == "shared":
+    if bench and (args.activity == "shared" or streaming):
         system.device.bench_offset = args.bench_offset
         system.device.bench_lines = args.bench_lines
+        if streaming:
+            system.device.bench_gap = args.gap
     connect(system, opts, args.credits, setup_home=setup_home)
     Root(full_system=False, system=system)
     m5.instantiate()
@@ -333,15 +346,19 @@ def run(args, opts, binary, *, extra_args=(), setup_home=None, initialize_only=F
         if event.getCause() != "simulate() limit reached":
             raise RuntimeError(f"Short benchmark ROI: {event.getCause()}")
         end = marker("workend")
+        if streaming:
+            system.device.stopBench()
         m5.stats.dump()
         print(f"ROI start={start} end={end} ticks={end - start}", flush=True)
     event = m5.simulate(20_000_000_000 if bench else 2_000_000_000)
     print(f"Exit at tick {m5.curTick()} - {event.getCause()} (code {event.getCode()})")
     if event.getCause() != "exiting with last active thread context" or event.getCode():
         raise RuntimeError("Guest failed")
-    event = m5.simulate(2_000_000)
+    event = m5.simulate(10_000_000 if server else 2_000_000)
     if event.getCause() != "simulate() limit reached":
         raise RuntimeError("Failed to settle")
+    if streaming and not system.device.benchDrained():
+        raise RuntimeError("CXL stream did not drain")
     print(f"MIXED settled at tick {m5.curTick()}")
 
 

@@ -25,7 +25,7 @@ class MESIExDevice : public ClockedObject
         bool recvTimingResp(PacketPtr pkt) override { return device.receive(pkt); }
     } port;
 
-    enum class Phase { Poll, Access, Vector, Complete };
+    enum class Phase { Poll, Access, Vector, Complete, Stream };
     enum Opcode : uint64_t {
         Read = 1, Write, Write32, Burst, Stop, Gather, Mixed, Scatter, Alias
     };
@@ -35,12 +35,24 @@ class MESIExDevice : public ClockedObject
         bool busy = false;
     };
     struct Transfer {
-        unsigned index;
+        uint64_t index;
         Addr addr;
         unsigned size;
         bool read;
         Tick issued;
     };
+    struct Stream {
+        std::vector<Addr> pages;
+        uint64_t issued = 0;
+        uint64_t returned = 0;
+        uint64_t blocked = 0;
+        unsigned peak = 0;
+        Tick ready = 0;
+        Tick latencySum = 0;
+        Tick latencyMax = 0;
+        bool stopped = false;
+        bool drained = false;
+    } stream;
     Phase phase = Phase::Poll;
     RequestorID requestor;
     EventFunctionWrapper step;
@@ -61,7 +73,11 @@ class MESIExDevice : public ClockedObject
     uint64_t remaining = 0;
     void checkProgress();
     void startCommand(PacketPtr pkt);
-    void send(Addr addr, bool read, unsigned size, uint64_t data, unsigned index);
+    void send(Addr addr, bool read, unsigned size, uint64_t data, uint64_t index);
+    void startStream();
+    Addr streamAddr(uint64_t index) const;
+    bool traceStream(uint64_t index) const;
+    void advanceStream();
     void pump();
     void issue();
     void retry();
@@ -72,6 +88,8 @@ class MESIExDevice : public ClockedObject
     explicit MESIExDevice(const MESIExDeviceParams &p);
     void startup() override;
     void startBench();
+    void stopBench();
+    bool benchDrained() const { return stream.drained; }
     Port &getPort(const std::string &name, PortID idx) override;
 };
 
