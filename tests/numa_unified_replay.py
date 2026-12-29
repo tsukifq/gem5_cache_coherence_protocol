@@ -313,7 +313,7 @@ def replay_line(addr, events, q, case, issued, rank, counts, intervals, details)
                 assert access and grant and not retry and not bi and dma["done"] < tick
                 assert (
                     dma["read"] == (e == "Data")
-                    and tick - dma["begin"] < 10_000 * CLOCK
+                    and tick - dma["begin"] < case.dma_timeout_ns * CLOCK
                 )
                 if p and not case.legacy:
                     assert prior != p.seq

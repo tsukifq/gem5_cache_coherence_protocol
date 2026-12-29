@@ -26,7 +26,7 @@ def _edge(tick, cycles):
     return ((tick + CLOCK - 1) // CLOCK + cycles) * CLOCK
 
 
-def audit(folder, start, end, offset, lines, gap, depth):
+def audit(folder, start, end, offset, lines, gap, depth, timeout=TIMEOUT):
     """Return stream metrics and ordered (index, issue, return, word) by PA.
 
     offset is in bytes from the CXL physical base. Latencies include drain
@@ -34,10 +34,10 @@ def audit(folder, start, end, offset, lines, gap, depth):
     The checker requires every packet, i.e. bench_trace_limit=0.
     """
     with (folder / "run.log").open() as log:
-        return _replay(_messages(log), start, end, offset, lines, gap, depth)
+        return _replay(_messages(log), start, end, offset, lines, gap, depth, timeout)
 
 
-def _replay(messages, start, end, offset, lines, gap, depth):
+def _replay(messages, start, end, offset, lines, gap, depth, timeout=TIMEOUT):
     if not __debug__:
         raise RuntimeError("Run device verification without -O")
     assert start < end and gap >= 1 and 1 <= depth <= 16
@@ -66,7 +66,7 @@ def _replay(messages, start, end, offset, lines, gap, depth):
         if text.startswith("stream cancel "):
             # A rejected offer never entered Ruby and must not get a reply.
             assert pending_since is not None and not stopped and not cancelled
-            assert end - pending_since <= TIMEOUT
+            assert end - pending_since <= timeout
             pa = base + 64 * (issued % lines)
             assert text == f"stream cancel id=1 index={issued} tick={end} PA={pa:#x}"
             cancelled = True
@@ -106,7 +106,7 @@ def _replay(messages, start, end, offset, lines, gap, depth):
         if match.re is RETURN:
             assert pa in active and active[pa][0] == index, text
             # A single timing port serializes simultaneous callbacks.
-            assert tick > last_return and 0 < tick - active[pa][1] <= TIMEOUT, text
+            assert tick > last_return and 0 < tick - active[pa][1] <= timeout, text
             last_return = tick
             overtakes += index != next(iter(active.values()))[0]
             _, sent = active.pop(pa)
@@ -121,7 +121,7 @@ def _replay(messages, start, end, offset, lines, gap, depth):
             if pending_since is None:
                 assert tick == scheduled, text
             else:
-                assert tick - pending_since <= TIMEOUT, text
+                assert tick - pending_since <= timeout, text
             scheduled = None
             if match.re is BLOCK:
                 if pending_since is None:

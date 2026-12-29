@@ -57,6 +57,20 @@ class Run:
     tuning: tuple = DEFAULT
     group: str = "main"
     control: bool = False
+    profile: object = None
+
+    def __post_init__(self):
+        if self.profile:
+            object.__setattr__(self, "gap", self.profile.issue_gap_ns)
+            object.__setattr__(
+                self,
+                "tuning",
+                (
+                    *self.tuning[:2],
+                    self.profile.link_latency_ns,
+                    self.profile.link_service_ns,
+                ),
+            )
 
     @property
     def spec(self):
@@ -128,14 +142,16 @@ def run(j):
         j.policy,
         f"--benchmark-size={n}",
         f"--rounds={r}",
-        f"--gap={j.gap}",
         f"--bench-offset={off}",
         f"--bench-lines={lines}",
         f"--frontend={front}",
         f"--socket-latency={cross}",
-        f"--cxl-latency={cxl}",
-        f"--service={service}",
     ]
+    if j.profile:
+        j.profile.save(d / "device.json")
+        args += ["--device-profile", d / "device.json"]
+    else:
+        args += [f"--gap={j.gap}", f"--cxl-latency={cxl}", f"--service={service}"]
     for option, on in (
         ("--xor", j.xor),
         ("--compact", j.compact),
@@ -246,9 +262,27 @@ def analyze(j):
     dma, addresses = (
         ({"dma_count": 0}, {})
         if j.mode == "clean"
-        else audit(j.folder, start, end, *j.span, j.gap, 8)
+        else audit(
+            j.folder,
+            start,
+            end,
+            j.span[0] + getattr(j.profile, "cxl_offset", 0),
+            j.span[1],
+            j.gap,
+            getattr(j.profile, "dma_depth", 8),
+            getattr(j.profile, "dma_timeout_ns", 10000) * CLOCK,
+        )
     )
-    cpu = check(j.folder, j.case, *j.spec, j.pool, start, end, addresses)
+    cpu = check(
+        j.folder,
+        j.case,
+        *j.spec,
+        j.pool,
+        start,
+        end,
+        addresses,
+        cxl_offset=getattr(j.profile, "cxl_offset", 0),
+    )
     assert cpu["device_checked"] == dma["dma_count"]
     assert (
         cpu["array_touched_lines"]

@@ -43,6 +43,7 @@ class Case:
     legacy: bool = False
     cores: int = 8
     decision_delay: int = 2
+    dma_timeout_ns: int = 10000
 
     @property
     def migration(self):
@@ -353,7 +354,7 @@ def device(case, log):
         assert 0 <= lane < 4 and ready and f["PA"] == BASE + off + (0 if read else 4)
         if kind == "returned":
             p = active.pop(lane)
-            assert p.issued < tick <= p.issued + 10000 * CLOCK
+            assert p.issued < tick <= p.issued + case.dma_timeout_ns * CLOCK
             p.returned = tick
             value = (
                 int.from_bytes(published(seq, lane)[:8], "little")
@@ -379,7 +380,7 @@ def device(case, log):
         active[lane] = Packet(seq, lane, off, read, tick)
         packets.append(active[lane])
     assert done and seq == r + 1 and len(packets) == r * 4
-    assert bool(stats["blocked"]) == (case.credits < 4)
+    assert bool(stats["blocked"]) == (case.credits < min(4, case.depth))
     return packets, stats
 
 

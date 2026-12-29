@@ -22,26 +22,54 @@ def machine(job):
     assert sys["mem_mode"] == "timing" and sys.getboolean("exit_on_work_items")
     assert sys.getint("cache_line_size") == 64
     ranges = [f"{i * SIZE}:{(i + 1) * SIZE}" for i in range(3)]
+    p = getattr(job, "profile", None)
+    capacity = getattr(p, "capacity_bytes", SIZE)
+    ranges[2] = f"{BASE}:{BASE + capacity}"
     assert sys["mem_ranges"].split() == ranges
     dev = cfg[dev_path]
-    assert dev["type"] == "MESIExDevice" and dev.getint("depth") == 8
-    assert dev.getint("timeout") == 10000 and dev.getint("bench_trace_limit") == 0
+    assert dev["type"] == "MESIExDevice" and dev.getint("depth") == getattr(
+        p, "dma_depth", 8
+    )
+    assert dev.getint("timeout") == getattr(p, "dma_timeout_ns", 10000)
+    assert dev.getint("bench_trace_limit") == 0
     assert dev["bench_mode"] == ("idle" if job.mode == "clean" else "stream")
     assert dev.getint("bench_gap") == (1 if job.mode == "clean" else job.gap)
     assert (dev.getint("bench_offset"), dev.getint("bench_lines")) == job.span
-    assert dev.getint("cxl_base") == BASE and dev.getint("cxl_size") == SIZE
+    assert dev.getint("cxl_base") == BASE and dev.getint("cxl_size") == capacity
     assert dev["port"] == "system.ruby.dma_cntrl0.dma_sequencer.in_ports[0]"
-    assert (
-        cfg["system.ruby.dma_cntrl0.dma_sequencer"].getint("max_outstanding_requests")
-        == 64
-    )
+    assert cfg["system.ruby.dma_cntrl0.dma_sequencer"].getint(
+        "max_outstanding_requests"
+    ) == getattr(p, "dma_credits", 64)
     proc = cfg[dev["process"]]
     assert proc["cmd"].rsplit(" ", 3) == [str(job.binary), "8", *map(str, job.spec)]
     assert proc["executable"] == str(job.binary)
     driver = cfg[proc["drivers"]]
     assert driver["placement"] == "server-" + job.pool and driver["filename"] == "cxl0"
     assert driver.getint("vaddr") == 0x40000000 and driver.getint("length") == 4 << 20
-    assert driver.getint("cxl_base") == BASE and driver.getint("cxl_size") == SIZE
+    assert driver.getint("cxl_base") == BASE and driver.getint("cxl_size") == capacity
+    assert driver.getint("cxl_offset", 0) == getattr(p, "cxl_offset", 0)
+    assert ("system.cxl_ctrl" in cfg) == bool(p)
+    if p:
+        ctrl = cfg["system.cxl_ctrl"]
+        assert ctrl["type"] == "CXLController" and ctrl["policy"] == p.policy
+        assert ctrl["upstream"] == "system.ruby.backend2.memory_out_port"
+        assert ctrl["downstream"] == "system.mem_ctrls2.port"
+        assert cfg[ctrl["clk_domain"]].getint("clock") == 1000
+        for k in (
+            "read_queue_depth",
+            "write_queue_depth",
+            "max_outstanding",
+            "batch_size",
+        ):
+            assert ctrl.getint(k) == getattr(p, k)
+        for d in ("read", "write"):
+            assert ctrl.getint(d + "_service") == getattr(p, d + "_service_ticks")
+            assert ctrl.getint(d + "_delay") == getattr(p, d + "_delay_ns")
+        assert ctrl.getint("turnaround") == 1000 * p.turnaround_ns
+        backend = cfg["system.ruby.backend2"]
+        assert backend.getint("cxl_end") == BASE + capacity
+        for q in ("requestToMemory", "fromClient"):
+            assert cfg[backend[q]].getint("buffer_size") == p.ingress_depth
     kinds = Counter(s.get("type") for s in cfg.values())
     for name, count in (
         ("BaseO3CPU", 8),
@@ -91,9 +119,8 @@ def machine(job):
             )
     for i, region in enumerate(ranges):
         backend = cfg[f"system.ruby.backend{i}"]
-        assert (
-            backend["addr_ranges"] == region
-            and backend["memory_out_port"] == f"system.mem_ctrls{i}.port"
+        assert backend["addr_ranges"] == region and backend["memory_out_port"] == (
+            "system.cxl_ctrl.upstream" if p and i == 2 else f"system.mem_ctrls{i}.port"
         )
         mc = cfg[f"system.mem_ctrls{i}"]
         assert (
@@ -108,7 +135,7 @@ def machine(job):
         )
         assert dram.getint("device_bus_width") * dram.getint("devices_per_rank") == 32
         assert dram.getint("burst_length") == 16 and dram.getint("banks_per_rank") == 32
-    for i, region in enumerate((ranges[0], f"{SIZE}:{3 * SIZE}")):
+    for i, region in enumerate((ranges[0], f"{SIZE}:{BASE + capacity}")):
         bank = cfg[f"system.ruby.home{i}"]
         assert bank["addr_ranges"] == cfg[bank["directory"]]["addr_ranges"] == region
         assert all(bank.getboolean(k) for k in ("owned", "shared_c2c", "local_c2c"))
@@ -132,7 +159,7 @@ def machine(job):
     assert sf["fromHost"] == bank["toBackend"] and sf["toHost"] == bank["fromBackend"]
     assert sf["toBackend"] == cfg["system.ruby.backend2"]["fromClient"]
     assert cfg["system.ruby.backend1"]["fromLocal"] == bank["toLocal"]
-    assert bank.getint("cxl_base") == BASE and bank.getint("cxl_end") == BASE + SIZE
+    assert bank.getint("cxl_base") == BASE and bank.getint("cxl_end") == BASE + capacity
     for k in ("fromHost", "toHost"):
         q = cfg[sf[k]]
         assert (
@@ -186,14 +213,15 @@ def stats_for(job):
     start, end = map(int, (start, end))
     assert start < end and end - start == int(duration) and not (end - start) % 1000
     finish = int(re.search(r"Exit at tick (\d+)", log)[1])
-    assert end < finish and f"MIXED settled at tick {finish + 10_000_000}" in log
+    settle = getattr(getattr(job, "profile", None), "settle_ticks", 10_000_000)
+    assert end < finish and f"MIXED settled at tick {finish + settle}" in log
     path = job.folder / "stats.txt"
     stats = roi_stats(path, start, end, True)
     final = counters(path.read_text().split("End Simulation Statistics")[-2])
     assert (
         stats["simTicks"] == end - start
         and stats["simFreq"] == 10**12
-        and final["finalTick"] == finish + 10_000_000
+        and final["finalTick"] == finish + settle
     )
     assert all(stats[f"system.cpu{i}.commitStats0.numInsts"] > 0 for i in range(8))
     return start, end, stats, final

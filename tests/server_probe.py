@@ -4,6 +4,8 @@ import gzip
 import re
 from statistics import median
 
+from server_versions import CXL, LENGTH, POOL, VA, cxl_window
+
 
 def ring(n, base):
     order = list(range(n))
@@ -32,10 +34,12 @@ def probe(job, start, end, stats):
     }[mode]
     first = 4 if mode in (3, 4, 6) else 0
     workers = 1 if name == "chase" else 8 - first
-    va0 = 0x40000000
-    lo = va0 + (2 << 20) - 32 * n
+    assert job.pool in ("dram1", "cxl") and 0 < n <= LENGTH // 64
+    va0 = VA
+    lo = va0 + LENGTH // 2 - 32 * n
     home = 1 if job.pool == "dram1" else 2
-    pa0 = home * (64 << 20)
+    base, limit = cxl_window(job)
+    pa0 = POOL if home == 1 else base
     lower = pa0 + lo - va0
     access = 8 * n if name == "stream" else n
     log = (job.folder / "run.log").read_text()
@@ -48,7 +52,7 @@ def probe(job, start, end, stats):
     assert [
         (int(v, 16), int(p, 16))
         for v, p in re.findall(r"TIER page VA=(\w+) PA=(\w+)", log)
-    ] == [(va0 + o, pa0 + o) for o in range(0, 4 << 20, 4096)]
+    ] == [(va0 + o, pa0 + o) for o in range(0, LENGTH, 4096)]
     order, links = ring(n, lo)
     if name == "chase":
         checksum = 0
@@ -74,7 +78,7 @@ def probe(job, start, end, stats):
                 _, t, issue, c, va, pa, size, op, value = row.split()
                 t, issue = int(t), int(issue)
                 v = int(va, 16)
-                assert va0 <= v < va0 + (4 << 20) and int(pa, 16) == pa0 + v - va0
+                assert va0 <= v < va0 + LENGTH and int(pa, 16) == pa0 + v - va0
                 assert start <= issue < t and 0 <= int(c) < 8, (issue, t, start)
                 if t > end:
                     continue
@@ -108,13 +112,15 @@ def probe(job, start, end, stats):
             elif row.startswith(b"PORT "):
                 _, t, node, addr, read, sender = row.split()
                 a = int(addr, 16)
+                assert 0 <= a < limit and a % 64 == 0
+                assert int(node) == int(sender) == (2 if a >= CXL else a // POOL)
                 if lower <= a < lower + n * 64 and int(t) <= end:
                     assert (
                         start < int(t)
                         and int(node) == int(sender) == home
                         and read == b"1"
                     )
-                    assert a % 64 == 0 and a not in ports
+                    assert a not in ports
                     ports[a] = int(t)
             elif b"Calling clone(" in row:
                 clones += 1

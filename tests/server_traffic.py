@@ -4,7 +4,7 @@ import gzip
 from collections import Counter
 
 from numa_compare import event, invalidations
-from server_versions import CLOCK, CXL, POOL, _pages
+from server_versions import CLOCK, CXL, LENGTH, POOL, _pages, cxl_window
 from unified_bench_traffic import SF_ADMIT, _accepted, _settled
 
 TO_HOST = {b"Data", b"Cmp", b"BISnpInv"}
@@ -19,7 +19,9 @@ def _trace(folder, job, working, start, end):
     total, roi = Counter(), Counter()
     _, _, flight, service = job.tuning
     off, count = job.span
-    device = set(range(CXL + off, CXL + off + 64 * count, 64))
+    base, limit = cxl_window(job)
+    assert 0 <= off <= off + 64 * count <= LENGTH and off % 64 == 0
+    device = set(range(base + off, base + off + 64 * count, 64))
     if job.mode == "disjoint":
         assert device and device.isdisjoint(working) and max(device) < min(working)
     elif job.mode == "stream":
@@ -56,7 +58,7 @@ def _trace(folder, job, working, start, end):
                 tick, at, addr = int(t), int(arrival), int(pa, 16)
                 assert tick >= last_enqueue and tick % CLOCK == 0
                 last_enqueue = tick
-                assert CXL <= addr < CXL + POOL and addr % 64 == 0
+                assert CXL <= addr < limit and addr % 64 == 0
                 data = op in WITH_DATA
                 assert int(flag) == int(data)
                 direction = "d2h" if op in TO_HOST else "h2d"
@@ -122,8 +124,8 @@ def _trace(folder, job, working, start, end):
             elif row.startswith(b"PORT "):
                 _, t, ctrl, pa, rd, sender = row.split()
                 tick, ctrl, addr, read = int(t), int(ctrl), int(pa, 16), int(rd)
-                assert read in (0, 1) and 0 <= ctrl == int(sender) == addr // POOL < 3
-                assert addr % 64 == 0
+                assert read in (0, 1) and 0 <= addr < limit and addr % 64 == 0
+                assert ctrl == int(sender) == (2 if addr >= CXL else addr // POOL)
                 for c in windows(tick):
                     c["reads" if read else "writes", ctrl] += 1
 
@@ -297,7 +299,7 @@ def _links(stats, c):
     }
 
 
-def _memory(stats, c, settled):
+def _memory(stats, c, settled, profiled=False):
     result = {
         key: c[key]
         for key in (
@@ -318,16 +320,21 @@ def _memory(stats, c, settled):
         prefix = f"system.mem_ctrls{i}."
         for op, unit in (("read", "Read"), ("write", "Written")):
             requests = c[op + "s", i]
-            assert (
-                requests == stats[prefix + op + "Reqs"] == stats[prefix + op + "Bursts"]
-            )
+            issued = stats[prefix + op + "Reqs"]
+            assert 0 <= issued == stats[prefix + op + "Bursts"]
+            # PORT counts admissions, not downstream MemCtrl sends. For a
+            # queued CXL device, profile_queue checks sends in the ROI and
+            # we require all admissions to balance once both sides settle.
+            if settled or i != 2 or not profiled:
+                assert requests == issued
             result[f"{name}_{op}s"] = requests
             bursts = stats[prefix + "dram." + op + "Bursts"]
             assert bursts * 64 == stats[prefix + "dram.dramBytes" + unit]
             result[f"{name}_{op}_bursts"] = bursts
         hits = stats.get(prefix + "servicedByWrQ", 0)
         merged = stats.get(prefix + "mergedWrBursts", 0)
-        assert 0 <= hits <= c["reads", i] and 0 <= merged <= c["writes", i]
+        assert 0 <= hits <= stats[prefix + "readReqs"]
+        assert 0 <= merged <= stats[prefix + "writeReqs"]
         result[name + "_wrq_hits"] = hits
         result[name + "_merged_writes"] = merged
         if settled:
@@ -345,7 +352,10 @@ def traffic(folder, job, start, end, stats, final, dma):
     if not __debug__:
         raise RuntimeError("Run traffic verification without -O")
     log = (folder / "run.log").read_text()
-    pages, lo, hi = _pages(log, job.case, job.spec[0], job.pool, job.spec[1])
+    base, _ = cxl_window(job)
+    pages, lo, hi = _pages(
+        log, job.case, job.spec[0], job.pool, job.spec[1], base - CXL
+    )
     working = {pages[va & ~4095] + va % 4096 for va in range(lo, hi, 64)}
     assert len(working) == (hi - lo) // 64
     total, roi = _trace(folder, job, working, start, end)
@@ -377,7 +387,9 @@ def traffic(folder, job, start, end, stats, final, dma):
     for c, snapshot, settled in ((roi, stats, False), (total, final, True)):
         row = _protocol(snapshot, c, settled)
         row.update(_links(snapshot, c))
-        row.update(_memory(snapshot, c, settled))
+        row.update(
+            _memory(snapshot, c, settled, getattr(job, "profile", None) is not None)
+        )
         suffix = "_total" if settled else ""
         result.update({key + suffix: value for key, value in row.items()})
     return result

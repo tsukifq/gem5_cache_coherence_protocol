@@ -15,9 +15,20 @@ CLOCK = 1000
 MASK = (1 << 64) - 1
 
 
-def _pages(log, case, size, placement, rounds=1):
+def cxl_window(job):
+    """Return the server window base and exclusive end of the physical pool."""
+    profile = getattr(job, "profile", None)
+    capacity = POOL if profile is None else profile.capacity_bytes
+    offset = 0 if profile is None else profile.cxl_offset
+    assert capacity % 4096 == offset % 4096 == 0
+    assert 0 <= offset <= capacity - LENGTH and CXL + capacity <= 1 << 48
+    return CXL + offset, CXL + capacity
+
+
+def _pages(log, case, size, placement, rounds=1, cxl_offset=0):
     assert placement in ("dram", "dram1", "split", "cxl")
     assert size > 0 and rounds > 0
+    assert cxl_offset >= 0 and cxl_offset % 4096 == 0
     length = {
         "blackscholes": 28 * ((size + 31) & ~31),
         "lu": 8 * size * ((size + 7) & ~7) * rounds,
@@ -41,7 +52,7 @@ def _pages(log, case, size, placement, rounds=1):
         off = 4096 * i
         assert va == VA + off
         if placement == "cxl" or (placement == "split" and off >= LENGTH // 2):
-            base = CXL
+            base = CXL + cxl_offset
         elif placement == "dram1" or off >= LENGTH // 2:
             base = POOL
         else:
@@ -195,8 +206,9 @@ def _verified(case, size, rounds, seen):
 class _Reads:
     """Join repeated device reads by line and by transaction order on that line."""
 
-    def __init__(self, by_address, pages, lo, hi, start, end):
+    def __init__(self, by_address, pages, lo, hi, start, end, cxl_offset=0):
         self.requests = by_address
+        self.base = CXL + cxl_offset
         self.position = Counter()
         self.active = {}
         self.overlap_pos = Counter()
@@ -208,7 +220,7 @@ class _Reads:
         self.checked = self.forwarded = self.updates = self.changes = self.revisions = 0
         indices = set()
         for pa, reads in by_address.items():
-            va = VA + pa - CXL
+            va = VA + pa - self.base
             assert reads and not pa % 64 and VA <= va < VA + LENGTH
             assert pages[va & ~4095] + va % 4096 == pa
             last = start
@@ -246,7 +258,7 @@ class _Reads:
         assert issued < t < returned
         if event == b"DEV_GRANT":
             assert line not in self.active
-            off = line - CXL
+            off = line - self.base
             (word,) = struct.unpack_from("<Q", image, off)
             assert value == word, (index, t, hex(line), hex(value), hex(word))
             self.active[line] = t
@@ -284,8 +296,8 @@ class _Reads:
         }
 
 
-def _replay(stream, pages, lo, hi, start, end, by_address):
-    reads = _Reads(by_address, pages, lo, hi, start, end)
+def _replay(stream, pages, lo, hi, start, end, by_address, cxl_offset=0):
+    reads = _Reads(by_address, pages, lo, hi, start, end, cxl_offset)
     image = bytearray(LENGTH)
     verified = bytearray(hi - lo)
     before = None
@@ -379,7 +391,7 @@ def _replay(stream, pages, lo, hi, start, end, by_address):
     return result, before, image[lo - VA : hi - VA], verified
 
 
-def check(folder, case, size, rounds, placement, start, end, by_address):
+def check(folder, case, size, rounds, placement, start, end, by_address, cxl_offset=0):
     """Validate the full trace. Report CPU costs only for complete ROI packets."""
     if not __debug__:
         raise RuntimeError("Run verification without -O")
@@ -389,10 +401,10 @@ def check(folder, case, size, rounds, placement, start, end, by_address):
         f"ROI start={start} end={end} ticks={end - start}"
     ]
     assert log.splitlines().count("PLACEMENT ONLY") == 1
-    pages, lo, hi = _pages(log, case, size, placement, rounds)
+    pages, lo, hi = _pages(log, case, size, placement, rounds, cxl_offset)
     with gzip.open(folder / "events.trace.gz", "rb") as trace:
         result, before, final, verified = _replay(
-            trace, pages, lo, hi, start, end, by_address
+            trace, pages, lo, hi, start, end, by_address, cxl_offset
         )
     _verified(case, size, rounds, verified)
     # Count algorithm work independently of the final checksum. Radix
