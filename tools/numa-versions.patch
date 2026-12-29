@@ -1,0 +1,61 @@
+--- a/src/mem/ruby/system/Sequencer.cc
++++ b/src/mem/ruby/system/Sequencer.cc
+@@ -47,6 +47,9 @@
+ #include "base/str.hh"
+ #include "cpu/testers/rubytest/RubyTester.hh"
+ #include "debug/LLSC.hh"
++#if defined(PROTOCOL_MESI_Ex)
++#include "debug/NumaVersions.hh"
++#endif
+ #include "debug/MemoryAccess.hh"
+ #include "debug/ProtocolTrace.hh"
+ #include "debug/RubyHitMiss.hh"
+@@ -713,6 +716,27 @@
+     DPRINTF(RubyHitMiss, "Cache %s at %#x\n",
+                          externalHit ? "miss" : "hit",
+                          printAddress(request_address));
++
++#if defined(PROTOCOL_MESI_Ex)
++    // A failing SC may use a placeholder block. Never treat it as data.
++    const bool checkVersion = DTRACE(NumaVersions) && !pkt->isFlush() &&
++        pkt->req->hasVaddr() && pkt->req->getVaddr() >= 0x40000000 &&
++        pkt->req->getVaddr() < 0x40020000;
++    auto dumpBytes = [](const uint8_t *bytes, unsigned count) {
++        constexpr char digit[] = "0123456789abcdef";
++        std::string result(count * 2, '0');
++        for (unsigned i = 0; i < count; i++) {
++            result[2*i] = digit[bytes[i] >> 4];
++            result[2*i + 1] = digit[bytes[i] & 15];
++        }
++        return result;
++    };
++    std::string before;
++    if (checkVersion && llscSuccess) {
++        assert(RubySystem::getBlockSizeBytes() == 64);
++        before = dumpBytes(data.getData(0, 64), 64);
++    }
++#endif
+ 
+     // update the data unless it is a non-data-carrying flush
+     if (RubySystem::getWarmupEnabled()) {
+@@ -757,6 +781,20 @@
+             DPRINTF(RubySequencer, "set data %s\n", data);
+         }
+     }
++
++#if defined(PROTOCOL_MESI_Ex)
++    if (checkVersion) {
++        DPRINTFR(NumaVersions,
++                 "VERSION %llu %d %#x %#x %d %s %d %d %s %s %s\n",
++                 curTick(), m_version, pkt->req->getVaddr(), request_address,
++                 pkt->getSize(), RubyRequestType_to_string(type),
++                 int(llscSuccess), int(pkt->isAtomicOp()),
++                 llscSuccess ? before : "-",
++                 llscSuccess ? dumpBytes(pkt->getConstPtr<uint8_t>(),
++                                         pkt->getSize()) : "-",
++                 llscSuccess ? dumpBytes(data.getData(0, 64), 64) : "-");
++    }
++#endif
+ 
+     // If using the RubyTester, update the RubyTester sender state's
+     // subBlock with the recieved data.  The tester will later access

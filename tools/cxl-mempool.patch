@@ -1,0 +1,18 @@
+--- a/src/sim/mem_pool.cc
++++ b/src/sim/mem_pool.cc
+@@ -115,10 +115,11 @@
+ MemPool::allocate(Addr npages)
+ {
++    // A mapping ending exactly at the exclusive upper limit is valid.
++    // Check before advancing the cursor, including for a full CXL pool.
++    fatal_if(npages > static_cast<Addr>(freePages()),
++            "Out of memory, please increase size of physical memory.");
++
+     Addr return_addr = freePageAddr();
+     freePageNum += npages;
+-
+-    fatal_if(freePages() <= 0,
+-            "Out of memory, please increase size of physical memory.");
+-
+     return return_addr;
+ }

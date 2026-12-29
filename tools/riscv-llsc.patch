@@ -1,0 +1,32 @@
+--- a/src/arch/riscv/isa/formats/amo.isa
++++ b/src/arch/riscv/isa/formats/amo.isa
+@@ -459,7 +459,10 @@
+     exec_output = ''
+ 
+     mem_flags = makeList(mem_flags)
+-    inst_flags = makeList(inst_flags)
++    # In v23.1, LR sets the ISA reservation on issue and Ruby's monitor
++    # on completion. A wrong-path LR can re-arm both for an older SC.
++    # Issue LR.W and LR.D non-speculatively, as O3 already does for SC.
++    inst_flags = makeList(inst_flags) + ['IsNonSpeculative']
+     iop = InstObjParams(name, Name, 'LoadReservedMicro',
+         {'ea_code': ea_code, 'memacc_code': memacc_code,
+         'postacc_code': postacc_code}, inst_flags)
+--- a/src/mem/ruby/system/Sequencer.cc
++++ b/src/mem/ruby/system/Sequencer.cc
+@@ -441,7 +441,15 @@
+ Sequencer::writeCallbackScFail(Addr address, DataBlock& data)
+ {
+     llscClearMonitor(address);
++#if defined(PROTOCOL_MESI_Ex)
++    // A rejected upgrade carries no cache line and grants no permission.
++    // Only the SC can complete. Reissue any aliased accesses through Ruby
++    // instead of using the failed SC's placeholder block.
++    writeCallback(address, data, false, MachineType_NUM, Cycles(0),
++                  Cycles(0), Cycles(0), true);
++#else
+     writeCallback(address, data);
++#endif
+ }
+ 
+ void

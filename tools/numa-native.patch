@@ -1,0 +1,52 @@
+diff --git a/configs/ruby/Ruby.py b/configs/ruby/Ruby.py
+--- a/configs/ruby/Ruby.py
++++ b/configs/ruby/Ruby.py
+@@ -257,6 +257,14 @@
+         print(f"Error: could not create sytem for ruby protocol {protocol}")
+         raise
+ 
++    # Reuse the stock cluster/cache state machines and only change placement.
++    if protocol == "MESI_Three_Level" and getattr(options, "num_sockets", 1) == 2:
++        from .MESI_Ex_NUMA import DualSocket
++
++        if full_system or dma_ports or bootmem is not None:
++            raise ValueError("DualSocket requires a CPU-only SE workload")
++        topology = DualSocket.from_native(ruby, dir_cntrls, options)
++
+     # Create the network topology
+     topology.makeTopology(
+         options, network, IntLinkClass, ExtLinkClass, RouterClass
+diff --git a/configs/common/FileSystemConfig.py b/configs/common/FileSystemConfig.py
+--- a/configs/common/FileSystemConfig.py
++++ b/configs/common/FileSystemConfig.py
+@@ -224,17 +224,19 @@
+     )
+ 
+     makedirs(joinpath(cpudir, "topology"), exist_ok=True)
+-    makedirs(joinpath(cpudir, "cache"))
+-
+-    file_append((cpudir, "online"), "1")
+-    file_append(
+-        (cpudir, "topology", "physical_package_id"), physical_package_id
+-    )
+-    file_append((cpudir, "topology", "core_siblings"), hex_mask(core_siblings))
+-    file_append((cpudir, "topology", "core_id"), core_id)
+-    file_append(
+-        (cpudir, "topology", "thread_siblings"), hex_mask(thread_siblings)
+-    )
++    makedirs(joinpath(cpudir, "cache"), exist_ok=True)
++
++    # These sysfs attributes are scalars. A topology may refine the package
++    # and sibling IDs after a protocol creates the per-core cache records.
++    def set_attr(path, value):
++        with open(joinpath(cpudir, path), "w") as f:
++            f.write(str(value))
++
++    set_attr("online", "1")
++    set_attr("topology/physical_package_id", physical_package_id)
++    set_attr("topology/core_siblings", hex_mask(core_siblings))
++    set_attr("topology/core_id", core_id)
++    set_attr("topology/thread_siblings", hex_mask(thread_siblings))
+ 
+ 
+ def register_cache(level, idu_type, size, line_size, assoc, cpus):

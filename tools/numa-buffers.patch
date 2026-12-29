@@ -1,0 +1,10 @@
+--- a/src/mem/ruby/protocol/RubySlicc_Types.sm
++++ b/src/mem/ruby/protocol/RubySlicc_Types.sm
+@@ -55,6 +55,7 @@
+   // in debug traces dumped by the protocol.
+   bool areNSlotsAvailable(int n, Tick curTime);
+   int getSize(Tick curTime);
++  bool functionalRead(Packet *pkt);
+ }
+ 
+ external_type(Scalar, primitive="yes");

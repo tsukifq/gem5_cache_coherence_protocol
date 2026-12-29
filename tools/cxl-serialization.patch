@@ -1,0 +1,52 @@
+--- a/src/mem/ruby/network/MessageBuffer.py
++++ b/src/mem/ruby/network/MessageBuffer.py
+@@ -76,6 +76,8 @@
+     master = DeprecatedParam(out_port, "`master` is now called `out_port`")
+     in_port = ResponsePort("Response port from MessageBuffer sender")
+     slave = DeprecatedParam(in_port, "`slave` is now called `in_port`")
++    cxl_data_service = Param.Latency("0ns", "Time per serialized CXL data message")
++    cxl_control_service = Param.Latency("0ns", "Time per serialized CXL control")
+     max_dequeue_rate = Param.Unsigned(
+         0,
+         "Maximum number of messages that can \
+--- a/src/mem/ruby/network/MessageBuffer.cc
++++ b/src/mem/ruby/network/MessageBuffer.cc
+@@ -47,6 +47,10 @@
+ #include "base/random.hh"
+ #include "base/stl_helpers.hh"
+ #include "debug/RubyQueue.hh"
++#if defined(PROTOCOL_MESI_Ex)
++#include "debug/NumaTransactions.hh"
++#include "mem/ruby/protocol/CXLMsg.hh"
++#endif
+ #include "mem/ruby/system/RubySystem.hh"
+
+ namespace gem5
+@@ -252,6 +256,27 @@
+         }
+     }
+
++#if defined(PROTOCOL_MESI_Ex)
++    // Independent, ordered serialization on each host-device direction.
++    // m_last_arrival_time is the end of service for the previous message.
++    // The constant flight delay can overlap other transfers.
++    const auto &cfg = static_cast<const Params &>(params());
++    if (cfg.cxl_data_service || cfg.cxl_control_service) {
++        auto *msg = dynamic_cast<CXLMsg *>(message.get());
++        panic_if(!msg || !m_strict_fifo || bypassStrictFIFO ||
++                 m_randomization != MessageRandomization::disabled ||
++                 !cfg.cxl_data_service || !cfg.cxl_control_service,
++                 "CXL serialization requires an ordered CXL-only buffer");
++        const auto type = msg->m_Type;
++        const bool data = type == CXLType_Data || type == CXLType_MemWr ||
++            type == CXLType_MemWrShared || type == CXLType_BIRspData;
++        arrival_time = std::max(arrival_time, m_last_arrival_time) +
++            (data ? cfg.cxl_data_service : cfg.cxl_control_service);
++        DPRINTFR(NumaTransactions, "WIRE %llu %llu %#x %s %d\n",
++                 current_time, arrival_time, msg->m_addr,
++                 CXLType_to_string(type), int(data));
++    }
++#endif
+     // Check the arrival time
+     assert(arrival_time >= current_time);
+     if (m_strict_fifo &&

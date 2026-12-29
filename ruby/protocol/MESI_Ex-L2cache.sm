@@ -38,826 +38,1043 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-machine(MachineType:L2Cache, "MESI Directory L2 Cache CMP")
+// One home for each line. The full-map directory is metadata only. L2cache
+// holds data for victims, never a duplicate of a valid private line.
+machine(MachineType:L2Cache, "MESI_Ex home agent and exclusive LLC")
  : CacheMemory * L2cache;
-   Cycles l2_request_latency := 2;
-   Cycles l2_response_latency := 2;
-   Cycles to_l1_latency := 1;
-
-  // Message Queues
-  // From local bank of L2 cache TO the network
-  MessageBuffer * DirRequestFromL2Cache, network="To", virtual_network="0",
-    vnet_type="request";  // this L2 bank -> Memory
-
-  MessageBuffer * L1RequestFromL2Cache, network="To", virtual_network="2",
-    vnet_type="request";  // this L2 bank -> a local L1
-
-  MessageBuffer * responseFromL2Cache, network="To", virtual_network="1",
-    vnet_type="response";  // this L2 bank -> a local L1 || Memory
-
-  // FROM the network to this local bank of L2 cache
-
-  MessageBuffer * requestToL2Cache, network="From", virtual_network="0",
-    vnet_type="request";  // a local L1 || dir -> this L2 bank
-
-  MessageBuffer * responseToL2Cache, network="From", virtual_network="1",
-    vnet_type="response";  // a local L1 || dir -> this L2 bank
+   DirectoryMemory * directory;
+   bool shared_c2c := "False";
+   bool local_c2c := "False";
+   bool owned := "False";
+   bool owner_migration := "False";
+   bool selective_owner_migration := "False";
+   bool lru_owner_migration := "False";
+   Cycles owner_decision_latency := 0;
+   bool use_cxl := "False";
+   Addr cxl_base;
+   Addr cxl_end;
+   Cycles local_latency := 1;
+   MessageBuffer * toLocal, network="To";
+   MessageBuffer * fromLocal, network="From";
+   Cycles backend_latency := 1;
+   Cycles home_latency := 2;
+   MessageBuffer * requests, network="From", virtual_network="0", vnet_type="request";
+   MessageBuffer * responses, network="From", virtual_network="1", vnet_type="response";
+   MessageBuffer * unblocks, network="From", virtual_network="2", vnet_type="unblock";
+   MessageBuffer * probes, network="To", virtual_network="2", vnet_type="request";
+   MessageBuffer * grants, network="To", virtual_network="1", vnet_type="response";
+   MessageBuffer * toBackend, network="To";
+   MessageBuffer * fromBackend, network="From";
 {
-  // STATES
-  state_declaration(State, desc="L2 Cache states", default="L2Cache_State_NP") {
-    // Base states
-    // not present in any L1s because of exclusion
-    I, AccessPermission:Invalid, desc="Not present in L2cache, I";
-    // S, E are the same in L2 cache (I assume)
-    S, AccessPermission:Read_Only, desc="present in L2 cache, S";
-    E, AccessPermission:Read_Write, desc="present in L2 cache, E";
-    M, AccessPermission:Read_Write, desc="L2 cache entry Modified, M", format="!b";
-
-    // L2 replacement
-    MIA, AccessPermission:Busy, desc="M->I, waiting for Put_Ack";
+  state_declaration(State, desc="Host directory state", default="L2Cache_State_I") {
+    I, AccessPermission:Invalid, desc="No host copies";
+    O, AccessPermission:Invalid, desc="One private E or M owner";
+    S, AccessPermission:Invalid, desc="One or more private sharers";
+    Owned, AccessPermission:Invalid, desc="Read-only copies with a designated dirty owner";
+    GrantOwned, AccessPermission:Busy, desc="Owner confirmed, awaiting reader installation";
+    OwnedFwd, AccessPermission:Busy, desc="A shared copy is on its way to another reader";
+    OwnerWB, AccessPermission:Busy, desc="Dirty owner left readers, awaiting memory commit";
+    Migrating, AccessPermission:Busy, desc="Old PUTX held until a reader accepts dirty duty";
+    Deciding, AccessPermission:Busy, desc="Retain dirty PUTX during selective Home lookup";
+    Fallback, AccessPermission:Busy, desc="Reissue the original dirty PUTX after a resident veto";
+    OwnedUpgrade, AccessPermission:Busy, desc="An existing sharer is acquiring write permission";
+    OwnedX, AccessPermission:Busy, desc="Invalidate readers before forwarding the dirty owner";
+    V, AccessPermission:Read_Write, desc="Victim from sole owner";
+    VS, AccessPermission:Read_Only, desc="Clean victim from last sharer";
+    Fill, AccessPermission:Busy, desc="Fetching line with exclusive permission";
+    SharedFwd, AccessPermission:Busy, desc="Reader waiting for a private shared copy";
+    SharedFwdBI, AccessPermission:Busy, desc="Recall sharers including the in-flight reader";
+    SharedFill, AccessPermission:Busy, desc="Fetching another shared copy";
+    Promote, AccessPermission:Read_Only, desc="Waiting for permission on a clean victim";
+    Retire, AccessPermission:Busy, desc="Final release to memory";
+    Grant, AccessPermission:Busy, desc="New owner must install data";
+    GrantS, AccessPermission:Busy, desc="New sharer must install data";
+    GrantBI, AccessPermission:Busy, desc="Recall owner as soon as it installs";
+    GrantSBI, AccessPermission:Busy, desc="Recall all sharers after last install";
+    Downgrade, AccessPermission:Busy, desc="Owner is returning data";
+    ShareWB, AccessPermission:Busy, desc="Waiting for both memory commit and private install";
+    ShareData, AccessPermission:Busy, desc="Installed first, waiting for owner data";
+    ShareCommit, AccessPermission:Busy, desc="Installed first, waiting for memory commit";
+    Acquire, AccessPermission:Busy, desc="Sharer needs write permission only";
+    Upgrade, AccessPermission:Busy, desc="Waiting for other sharers";
+    RecallOwned, AccessPermission:Busy, desc="Collect invalidations and one dirty owner response";
+    RecallPark, AccessPermission:Busy, desc="Owner data parked until all other readers retire";
+    RecallO, AccessPermission:Busy, desc="Device recalling owner";
+    RecallS, AccessPermission:Busy, desc="Device invalidating sharers";
   }
-
-  // EVENTS
-  enumeration(Event, desc="L2 Cache events") {
-    // L2 events
-
-    // Events initiated by the local L1s
-    L1_GetS,                 desc="a L1D GETS request for a block maped to us";
-    L1_GetM,                 desc="a L1D GETX request for a block maped to us";
-
-    L1_PutM,                 desc="L1 replacing Modified data";
-    L1_PutE,                 desc="L1 replacing Exclusive data"; 
-    L1_PutS,                 desc="L1 replacing Shared data";
-
-    // Events initiated by this L2
-    L2_Replacement,     desc="L2 Replacement", format="!r";
-
-    // Events from memory controller
-    Put_Ack,     desc="ack from memory", format="!r";
+  enumeration(Event, desc="Home events") {
+    GetS; ForwardShared; GetX; GetXAlone; LostUpgrade;
+    PutLast; PutShared; PutStale;
+    Evict; OwnerData; Ack; LastAck; LastUpgrade; Installed;
+    CleanEvict; CleanOwner; LocalHit; LocalGetXAlone; LocalLastUpgrade;
+    DirtyOwner; CleanAck; OwnerPut; LastOwnedAck; OwnedHasCopy; OwnedAlone;
+    Decide; Migrate; Adopted; RetryAdopt; KeepOwner;
+    RetryCold; FallCold; FallGone;
+    Data; Cmp; BI; HoldBI; HoldCPU; ParkData; TailAck; CleanRelease;
   }
-
-  // TYPES
-
-  // CacheEntry
-  structure(Entry, desc="...", interface="AbstractCacheEntry") {
-    State CacheState,          desc="cache state";
-    // replace to dir
-    // NetDest Sharers,               desc="tracks the L1 shares on-chip";
-    // MachineID Exclusive,          desc="Exclusive holder of block";
-    DataBlock DataBlk,       desc="data for the block";
-    bool Dirty, default="false", desc="data is dirty";
+  structure(Entry, desc="Victim data", interface="AbstractCacheEntry") {
+    DataBlock DataBlk;
+    bool Dirty, default="false";
   }
-
-  // TBE fields
-  structure(TBE, desc="...") {
-    Addr addr,            desc="Physical address for this TBE";
-    State TBEState,             desc="Transient state";
-    DataBlock DataBlk,          desc="Buffer for the data block";
-    bool Dirty, default="false", desc="Data is Dirty";
-
-    NetDest L1_GetS_IDs,            desc="Set of the internal processors that want the block in shared state";
-    MachineID L1_GetX_ID,          desc="ID of the L1 cache to forward the block to once we get a response";
-
-    NetDest Fwd_Inv_IDs,        desc="";
-    MachineID Fwd_Inv_ID,       desc="";
-    int pendingAcks,            desc="number of pending acks for invalidates during writeback";
+  structure(DirEntry, desc="Full-map host directory", interface="AbstractCacheEntry", main="false") {
+    State Status;
+    NetDest Holders;
+    MachineID DirtyOwner, desc="Only meaningful for an Owned line and its transients";
+    bool Migrated, default="false", desc="One successful adoption since the last dirty read downgrade";
+    bool Skipped, default="false", desc="A cold but still valid sharer has declined";
+    MachineID ColdReader, desc="Valid only during the bounded candidate search";
+    MachineID Requestor;
+    bool Write;
+    bool HasCopy;
+    bool BIWaiting, default="false", desc="A BI is parked behind a host-only transaction";
   }
-
-  structure(TBETable, external="yes") {
-    TBE lookup(Addr);
-    void allocate(Addr);
-    void deallocate(Addr);
-    bool isPresent(Addr);
-  }
-
-  TBETable TBEs, template="<L2Cache_TBE>", constructor="m_number_of_TBEs";
 
   Tick clockEdge();
   Tick cyclesToTicks(Cycles c);
-  Cycles ticksToCycles(Tick t);
-
   void set_cache_entry(AbstractCacheEntry a);
+  bool isCxl(Addr addr) {
+    return use_cxl && addr >= cxl_base && addr < cxl_end;
+  }
+  bool directLocal(Addr addr) {
+    // The original backend pair is also used in local-only systems.
+    return use_cxl && !isCxl(addr);
+  }
   void unset_cache_entry();
-  void set_tbe(TBE a);
-  void unset_tbe();
-  void wakeUpBuffers(Addr a);
-  void profileMsgDelay(int virtualNetworkType, Cycles c);
-  MachineID mapAddressToMachine(Addr addr, MachineType mtype);
-
-  // inclusive cache, returns L2 entries only
-  Entry getCacheEntry(Addr addr), return_by_pointer="yes" {
+  void wakeUpAllBuffers(Addr addr);
+  Entry victim(Addr addr), return_by_pointer="yes" {
     return static_cast(Entry, "pointer", L2cache[addr]);
   }
-
-//  bool isSharer(Addr addr, MachineID requestor, Entry cache_entry) {
-//    if (is_valid(cache_entry)) {
-//      return cache_entry.Sharers.isElement(requestor);
-//    } else {
-//      return false;
-//    }
-//  }
-
-//  void addSharer(Addr addr, MachineID requestor, Entry cache_entry) {
-//    assert(is_valid(cache_entry));
-//    DPRINTF(RubySlicc, "machineID: %s, requestor: %s, address: %#x\n",
-//            machineID, requestor, addr);
-//    cache_entry.Sharers.add(requestor);
-//  }
-
-  State getState(TBE tbe, Entry cache_entry, Addr addr) {
-    if(is_valid(tbe)) {
-      return tbe.TBEState;
-    } else if (is_valid(cache_entry)) {
-      return cache_entry.CacheState;
+  DirEntry home(Addr addr), return_by_pointer="yes" {
+    assert(directory.isPresent(addr));
+    DirEntry d := static_cast(DirEntry, "pointer", directory[addr]);
+    if (is_invalid(d)) {
+      d := static_cast(DirEntry, "pointer", directory.allocate(addr, new DirEntry));
+      d.Status := State:I;
     }
-    return State:I;
+    return d;
   }
-
-  void setState(TBE tbe, Entry cache_entry, Addr addr, State state) {
-    // MUST CHANGE
-    if (is_valid(tbe)) {
-      tbe.TBEState := state;
-    }
-
-    if (is_valid(cache_entry)) {
-      cache_entry.CacheState := state;
+  State getState(Entry cache_entry, Addr addr) { return home(addr).Status; }
+  void setState(Entry cache_entry, Addr addr, State state) {
+    home(addr).Status := state;
+    // Check inclusion/exclusion at every stable-state boundary.
+    if (state == State:V || state == State:VS) {
+      assert(is_valid(cache_entry));
+      assert(home(addr).Holders.isEmpty());
+    } else if (state == State:Owned) {
+      assert(owned && is_invalid(cache_entry));
+      assert(home(addr).Holders.isElement(home(addr).DirtyOwner));
+    } else if (state == State:O || state == State:S || state == State:I) {
+      assert(is_invalid(cache_entry));
+      if (state == State:O) { assert(home(addr).Holders.count() == 1); }
+      if (state == State:S) { assert(home(addr).Holders.count() > 0); }
+      if (state == State:I) { assert(home(addr).Holders.isEmpty()); }
     }
   }
-
   AccessPermission getAccessPermission(Addr addr) {
-    TBE tbe := TBEs[addr];
-    if(is_valid(tbe)) {
-      DPRINTF(RubySlicc, "%s\n", L2Cache_State_to_permission(tbe.TBEState));
-      return L2Cache_State_to_permission(tbe.TBEState);
+    if (is_valid(victim(addr))) { return L2Cache_State_to_permission(home(addr).Status); }
+    // Do not allocate directory entries on functional queries. A cold
+    // miss may read backing DRAM. A grant from an exclusive victim or
+    // an owner must search the fabric when no private data is readable.
+    if (directory.isPresent(addr)) {
+      DirEntry d := static_cast(DirEntry, "pointer", directory[addr]);
+      if (is_valid(d) && (d.Status == State:Grant || d.Status == State:GrantBI ||
+          d.Status == State:O || d.Status == State:Downgrade ||
+          d.Status == State:Owned || d.Status == State:GrantOwned ||
+          d.Status == State:OwnedFwd || d.Status == State:OwnerWB ||
+          d.Status == State:Migrating || d.Status == State:Deciding || d.Status == State:Fallback ||
+          d.Status == State:OwnedUpgrade || d.Status == State:OwnedX ||
+          d.Status == State:RecallOwned || d.Status == State:RecallPark ||
+          d.Status == State:ShareData || d.Status == State:RecallO)) {
+        return AccessPermission:Busy;
+      }
     }
-
-    Entry cache_entry := getCacheEntry(addr);
-    if(is_valid(cache_entry)) {
-      DPRINTF(RubySlicc, "%s\n", L2Cache_State_to_permission(cache_entry.CacheState));
-      return L2Cache_State_to_permission(cache_entry.CacheState);
-    }
-
-    DPRINTF(RubySlicc, "%s\n", AccessPermission:NotPresent);
     return AccessPermission:NotPresent;
   }
-
-  void functionalRead(Addr addr, Packet *pkt) {
-    TBE tbe := TBEs[addr];
-    if(is_valid(tbe)) {
-      testAndRead(addr, tbe.DataBlk, pkt);
-    } else {
-      testAndRead(addr, getCacheEntry(addr).DataBlk, pkt);
-    }
-  }
-
-  int functionalWrite(Addr addr, Packet *pkt) {
-    int num_functional_writes := 0;
-
-    TBE tbe := TBEs[addr];
-    if(is_valid(tbe)) {
-      num_functional_writes := num_functional_writes +
-        testAndWrite(addr, tbe.DataBlk, pkt);
-      return num_functional_writes;
-    }
-
-    num_functional_writes := num_functional_writes +
-        testAndWrite(addr, getCacheEntry(addr).DataBlk, pkt);
-    return num_functional_writes;
-  }
-
   void setAccessPermission(Entry cache_entry, Addr addr, State state) {
-    if (is_valid(cache_entry)) {
-      cache_entry.changePermission(L2Cache_State_to_permission(state));
-    }
+    if (is_valid(cache_entry)) { cache_entry.changePermission(L2Cache_State_to_permission(state)); }
+  }
+  void functionalRead(Addr addr, Packet *pkt) {
+    if (is_valid(victim(addr))) { testAndRead(addr, victim(addr).DataBlk, pkt); }
+  }
+  int functionalWrite(Addr addr, Packet *pkt) {
+    if (is_valid(victim(addr)) && testAndWrite(addr, victim(addr).DataBlk, pkt)) { return 1; }
+    return 0;
   }
 
-  Event L1Cache_request_type_to_event(CoherenceRequestType type, Addr addr,
-                                      MachineID requestor, Entry cache_entry) {
-    if(type == CoherenceRequestType:GETS){
-      return Event:L1_GetS;
-    }
-    else if(type == CoherenceRequestType:GETX){
-      return Event:L1_GetM;
-    }
-    else if(type == CoherenceRequestType:PUTM){
-      return Event:L1_PutM;
-    }
-    else if(type == CoherenceRequestType:PUTE){
-      return Event:L1_PutE;
-    }
-    else if(type == CoherenceRequestType:PUTS){
-      return Event:L1_PutS;
-    }
-    else{
-      DPRINTF(RubySlicc, "address: %#x, Request Type: %s\n", addr, type);
-      error("Invalid L1 forwarded request type");
-    }
-  }
+  out_port(probe_out, ExProbeMsg, probes);
+  out_port(grant_out, ResponseMsg, grants);
+  // Mixed mode keeps local MemoryMsg traffic off the ordered CXL link.
+  out_port(local_out, MemoryMsg, toLocal);
+  out_port(memory_out, MemoryMsg, toBackend);
+  out_port(cxl_out, CXLMsg, toBackend);
 
-  int getPendingAcks(TBE tbe){
-    return tbe.pendingAcks;
-  }
-
-  bool isDirty(Entry cache_entry){
-    assert(is_valid(cache_entry));
-    return cache_entry.Dirty;
-  }
-
-  // ** OUT_PORTS **
-  out_port(L1RequestL2Network_out, RequestMsg, L1RequestFromL2Cache);
-  out_port(DirRequestL2Network_out, RequestMsg, DirRequestFromL2Cache);
-  out_port(responseL2Network_out, ResponseMsg, responseFromL2Cache);
-
-  // Response  L2 Network - response msg to this particular L2 bank
-  in_port(responseL2Network_in, ResponseMsg, responseToL2Cache, rank = 1){
-    if (responseL2Network_in.isReady(clockEdge())){
-      peek(responseL2Network_in, ResponseMsg){
-        // test wether it's from a local L1 or an off chip source
-        assert(in_msg.Destination.isElement(machineID));
-        Entry cache_entry := getCacheEntry(in_msg.addr);
-        TBE tbe := TBEs[in_msg.addr];
-        // message from L1
-        if(machineIDToMachineType(in_msg.Sender) == MachineType:L1Cache){
-          error("unknown message type");
+  in_port(unblock_in, ResponseMsg, unblocks, rank=3) {
+    if (unblock_in.isReady(clockEdge())) {
+      peek(unblock_in, ResponseMsg) {
+        assert(in_msg.Sender == home(in_msg.addr).Requestor);
+        if (home(in_msg.addr).Status == State:SharedFwd ||
+            home(in_msg.addr).Status == State:OwnedFwd ||
+            home(in_msg.addr).Status == State:GrantOwned ||
+            home(in_msg.addr).Status == State:SharedFwdBI) {
+          assert(in_msg.Type == CoherenceResponseType:UNBLOCK);
+          assert(!home(in_msg.addr).Holders.isElement(in_msg.Sender));
         }
-        // message from dir
-        else { //external message
-          if(in_msg.Type == CoherenceResponseType:MEMORY_ACK) {
-              trigger(Event:Put_Ack, in_msg.addr, cache_entry, tbe);
-          }
-          else {
-            error("unknown message type");
-          }
-        }
+        trigger(Event:Installed, in_msg.addr, victim(in_msg.addr));
       }
-    }  // if not ready, do nothing
+    }
   }
-
-  // Request to L2
-  in_port(requestL2Network_in, RequestMsg, requestToL2Cache, rank = 0){
-    if(requestL2Network_in.isReady(clockEdge())){
-      peek(requestL2Network_in, RequestMsg){
-        Entry cache_entry := getCacheEntry(in_msg.addr);
-        TBE tbe := TBEs[in_msg.addr];
-
-        DPRINTF(RubySlicc, "Addr: %#x State: %s Req: %s Type: %s Dest: %s\n",
-                in_msg.addr, getState(tbe, cache_entry, in_msg.addr),
-                in_msg.Requestor, in_msg.Type, in_msg.Destination);
-
-        // assert(machineIDToMachineType(in_msg.Requestor) == MachineType:L1Cache);
-        assert(in_msg.Destination.isElement(machineID));
-
-        // message from L1, namely requestor is L1Cache
-        if(machineIDToMachineType(in_msg.Requestor) == MachineType:L1Cache){
-          if(is_valid(cache_entry)){
-          // The L2 contains the block, so proceeded with handling the request
-          trigger(L1Cache_request_type_to_event(in_msg.Type, in_msg.addr,
-                                                in_msg.Requestor, cache_entry),
-                  in_msg.addr, cache_entry, tbe);
-          }
-          else{
-            if(L2cache.cacheAvail(in_msg.addr)){
-              // L2 does't have the line, but we have space for it in the L2
-              trigger(L1Cache_request_type_to_event(in_msg.Type, in_msg.addr,
-                                                    in_msg.Requestor, cache_entry),
-                      in_msg.addr, cache_entry, tbe);
-            }else{
-              // No room in the L2, so we need to make room before handling the request
-              Addr victim := L2cache.cacheProbe(in_msg.addr);
-              Entry L2cache_entry := getCacheEntry(victim);
-
-              trigger(Event:L2_Replacement, victim, L2cache_entry, TBEs[victim]);
+  in_port(response_in, ResponseMsg, responses, rank=2) {
+    if (response_in.isReady(clockEdge())) {
+      peek(response_in, ResponseMsg) {
+        DirEntry d := home(in_msg.addr);
+        assert(d.Holders.isElement(in_msg.Sender));
+        if (d.Status == State:RecallOwned || d.Status == State:RecallPark) {
+          assert(owned && isCxl(in_msg.addr) && d.Holders.isElement(d.DirtyOwner));
+          if (in_msg.Sender == d.DirtyOwner) {
+            assert(d.Status == State:RecallOwned && in_msg.Type == CoherenceResponseType:DATA);
+            assert(in_msg.Dirty && in_msg.MessageSize == MessageSizeType:Writeback_Data);
+            if (d.Holders.count() == 1) {
+              trigger(Event:OwnerData, in_msg.addr, victim(in_msg.addr));
+            } else {
+              trigger(Event:ParkData, in_msg.addr, victim(in_msg.addr));
+            }
+          } else {
+            assert(!in_msg.Dirty && d.Holders.count() > 1);
+            assert(in_msg.Type == CoherenceResponseType:ACK || in_msg.Type == CoherenceResponseType:DATA);
+            if (d.Status == State:RecallPark && d.Holders.count() == 2) {
+              trigger(Event:TailAck, in_msg.addr, victim(in_msg.addr));
+            } else {
+              trigger(Event:Ack, in_msg.addr, victim(in_msg.addr));
             }
           }
+        } else if (d.Status == State:Migrating) {
+          assert(owner_migration && owned);
+          assert(in_msg.Type == CoherenceResponseType:WB_ACK);
+          assert(in_msg.MessageSize == MessageSizeType:Response_Control);
+          assert(in_msg.Sender == d.Requestor && in_msg.Sender != d.DirtyOwner);
+          assert(d.Holders.count() >= 2 && d.Holders.isElement(d.DirtyOwner));
+          assert(!d.Skipped || (lru_owner_migration && d.ColdReader != d.Requestor &&
+                                 d.Holders.isElement(d.ColdReader)));
+          if (in_msg.AckCount == 1) {
+            assert(lru_owner_migration && !in_msg.Dirty);
+            if (!d.Skipped && d.Holders.count() > 2) {
+              trigger(Event:RetryCold, in_msg.addr, victim(in_msg.addr));
+            } else {
+              trigger(Event:FallCold, in_msg.addr, victim(in_msg.addr));
+            }
+          } else if (in_msg.Dirty) {
+            assert(in_msg.AckCount == 0);
+            trigger(Event:Adopted, in_msg.addr, victim(in_msg.addr));
+          } else if (d.Skipped && d.Holders.count() == 3) {
+            trigger(Event:FallGone, in_msg.addr, victim(in_msg.addr));
+          } else if (d.Holders.count() > 2) {
+            trigger(Event:RetryAdopt, in_msg.addr, victim(in_msg.addr));
+          } else {
+            trigger(Event:KeepOwner, in_msg.addr, victim(in_msg.addr));
+          }
+        } else if (owned && (d.Status == State:Downgrade || d.Status == State:ShareData)) {
+          assert(in_msg.Type == CoherenceResponseType:ACK);
+          assert(d.Holders.count() == 1 && d.Requestor != in_msg.Sender);
+          if (in_msg.Dirty) {
+            trigger(Event:DirtyOwner, in_msg.addr, victim(in_msg.addr));
+          } else if (isCxl(in_msg.addr)) {
+            trigger(Event:CleanRelease, in_msg.addr, victim(in_msg.addr));
+          } else {
+            trigger(Event:CleanAck, in_msg.addr, victim(in_msg.addr));
+          }
+        } else if (d.Status == State:RecallO || d.Status == State:Downgrade ||
+            d.Status == State:ShareData) {
+          assert(in_msg.Type == CoherenceResponseType:DATA);
+          if (!isCxl(in_msg.addr) && !in_msg.Dirty) {
+            trigger(Event:CleanOwner, in_msg.addr, victim(in_msg.addr));
+          } else {
+            trigger(Event:OwnerData, in_msg.addr, victim(in_msg.addr));
+          }
+        } else {
+          // A sharer that has already sent PUTX can return its TBE data.
+          // It is clean and counts as exactly one acknowledgement.
+          assert(in_msg.Type == CoherenceResponseType:ACK ||
+                 in_msg.Type == CoherenceResponseType:DATA);
+          if (d.Status == State:OwnedX) {
+            assert(!d.HasCopy && d.Holders.isElement(d.DirtyOwner));
+            assert(d.DirtyOwner != in_msg.Sender && d.Holders.count() > 1);
+            if (d.Holders.count() == 2) {
+              trigger(Event:LastOwnedAck, in_msg.addr, victim(in_msg.addr));
+            } else {
+              trigger(Event:Ack, in_msg.addr, victim(in_msg.addr));
+            }
+          } else if (d.Holders.count() == 1 && d.Status == State:OwnedUpgrade) {
+            assert(d.HasCopy);
+            trigger(Event:LocalLastUpgrade, in_msg.addr, victim(in_msg.addr));
+          } else if (d.Holders.count() == 1 && d.Status == State:Upgrade && d.HasCopy) {
+            if (isCxl(in_msg.addr)) {
+              trigger(Event:LastUpgrade, in_msg.addr, victim(in_msg.addr));
+            } else {
+              trigger(Event:LocalLastUpgrade, in_msg.addr, victim(in_msg.addr));
+            }
+          } else if (d.Holders.count() == 1) {
+            trigger(Event:LastAck, in_msg.addr, victim(in_msg.addr));
+          } else {
+            trigger(Event:Ack, in_msg.addr, victim(in_msg.addr));
+          }
         }
-        // message from dir
-        else{
-          error("unknown message type");
+      }
+    }
+  }
+  in_port(backend_in, MemoryMsg, fromBackend, rank=1) {
+    if (backend_in.isReady(clockEdge())) {
+      if (use_cxl) {
+        peek(backend_in, CXLMsg) {
+          assert(isCxl(in_msg.addr));
+          if (in_msg.Type == CXLType:BISnpInv) {
+            State s := home(in_msg.addr).Status;
+            if (owned && (s == State:Downgrade || s == State:ShareData ||
+                s == State:GrantOwned || s == State:OwnedFwd ||
+                s == State:OwnedUpgrade || s == State:OwnedX ||
+                s == State:Deciding || s == State:Migrating || s == State:Fallback)) {
+              trigger(Event:HoldBI, in_msg.addr, victim(in_msg.addr));
+            } else {
+              trigger(Event:BI, in_msg.addr, victim(in_msg.addr));
+            }
+          } else if (in_msg.Type == CXLType:Data) {
+            trigger(Event:Data, in_msg.addr, victim(in_msg.addr));
+          } else {
+            assert(in_msg.Type == CXLType:Cmp);
+            trigger(Event:Cmp, in_msg.addr, victim(in_msg.addr));
+          }
+        }
+      } else {
+        peek(backend_in, MemoryMsg) {
+          if (in_msg.Type == MemoryRequestType:MEMORY_READ) {
+            trigger(Event:Data, in_msg.addr, victim(in_msg.addr));
+          } else {
+            assert(in_msg.Type == MemoryRequestType:MEMORY_WB);
+            trigger(Event:Cmp, in_msg.addr, victim(in_msg.addr));
+          }
+        }
+      }
+    }
+  }
+  in_port(local_in, MemoryMsg, fromLocal, rank=1) {
+    if (local_in.isReady(clockEdge())) {
+      peek(local_in, MemoryMsg) {
+        assert(directLocal(in_msg.addr));
+        if (in_msg.Type == MemoryRequestType:MEMORY_READ) {
+          trigger(Event:Data, in_msg.addr, victim(in_msg.addr));
+        } else {
+          assert(in_msg.Type == MemoryRequestType:MEMORY_WB);
+          trigger(Event:Cmp, in_msg.addr, victim(in_msg.addr));
+        }
+      }
+    }
+  }
+  in_port(request_in, RequestMsg, requests, rank=0) {
+    if (request_in.isReady(clockEdge())) {
+      peek(request_in, RequestMsg) {
+        DirEntry d := home(in_msg.addr);
+        Entry data := victim(in_msg.addr);
+        // A replayed snoop can lose a dequeue slot to another address.
+        // Block overtaking at the stable boundary, not the original
+        // PUTX which must finish a decision or a fallback.
+        if (d.BIWaiting && (d.Status == State:Owned || d.Status == State:O ||
+                            d.Status == State:S)) {
+          trigger(Event:HoldCPU, in_msg.addr, data);
+        } else if (in_msg.Type == CoherenceRequestType:PUTX) {
+          if (!d.Holders.isElement(in_msg.Requestor)) {
+            trigger(Event:PutStale, in_msg.addr, data);
+          } else if (d.Status == State:Fallback && d.DirtyOwner == in_msg.Requestor) {
+            assert(lru_owner_migration && in_msg.Dirty && d.Holders.count() > 1);
+            trigger(Event:OwnerPut, in_msg.addr, data);
+          } else if (d.Status == State:Deciding && d.DirtyOwner == in_msg.Requestor) {
+            // Only this PUTX can complete the lookup. Other same-line
+            // requests wait on the line until migration or writeback ends.
+            assert(selective_owner_migration && in_msg.Dirty && d.Holders.count() > 1);
+            if (!d.Migrated && (lru_owner_migration || d.Holders.count() <= 3)) {
+              trigger(Event:Migrate, in_msg.addr, data);
+            } else {
+              trigger(Event:OwnerPut, in_msg.addr, data);
+            }
+          } else if (d.Status == State:Owned && d.Holders.count() > 1 &&
+                     d.DirtyOwner == in_msg.Requestor) {
+            if (selective_owner_migration) {
+              assert(in_msg.Dirty && in_msg.MessageSize == MessageSizeType:Writeback_Data);
+              trigger(Event:Decide, in_msg.addr, data);
+            } else if (owner_migration) {
+              assert(in_msg.Dirty && in_msg.MessageSize == MessageSizeType:Writeback_Data);
+              trigger(Event:Migrate, in_msg.addr, data);
+            } else {
+              trigger(Event:OwnerPut, in_msg.addr, data);
+            }
+          } else if (d.Holders.count() > 1) {
+            trigger(Event:PutShared, in_msg.addr, data);
+          } else if ((d.Status == State:O || d.Status == State:S || d.Status == State:Owned) &&
+                     !L2cache.cacheAvail(in_msg.addr)) {
+            Addr old := L2cache.cacheProbe(in_msg.addr);
+            if (!isCxl(old) && !victim(old).Dirty) {
+              trigger(Event:CleanEvict, old, victim(old));
+            } else {
+              trigger(Event:Evict, old, victim(old));
+            }
+          } else {
+            trigger(Event:PutLast, in_msg.addr, data);
+          }
+        } else if (in_msg.Type == CoherenceRequestType:UPGRADE &&
+                   (d.Status == State:I || d.Status == State:O ||
+                    d.Status == State:S || d.Status == State:Owned || d.Status == State:V ||
+                    d.Status == State:VS) &&
+                   !d.Holders.isElement(in_msg.Requestor)) {
+          // An SC can only upgrade its own shared copy. A late request
+          // must not invalidate the next owner's reservation.
+          trigger(Event:LostUpgrade, in_msg.addr, data);
+        } else if (!isCxl(in_msg.addr) && d.Status == State:VS) {
+          trigger(Event:LocalHit, in_msg.addr, data);
+        } else if (in_msg.Type == CoherenceRequestType:GETS) {
+          if ((shared_c2c && d.Status == State:S) || d.Status == State:Owned) {
+            assert(!d.Holders.isElement(in_msg.Requestor));
+            trigger(Event:ForwardShared, in_msg.addr, data);
+          } else {
+            trigger(Event:GetS, in_msg.addr, data);
+          }
+        } else {
+          assert(in_msg.Type == CoherenceRequestType:GETX ||
+                 in_msg.Type == CoherenceRequestType:UPGRADE);
+          if ((d.Status == State:S || d.Status == State:Owned) && d.Holders.count() == 1 &&
+              d.Holders.isElement(in_msg.Requestor)) {
+            if (isCxl(in_msg.addr) && d.Status != State:Owned) {
+              trigger(Event:GetXAlone, in_msg.addr, data);
+            } else {
+              trigger(Event:LocalGetXAlone, in_msg.addr, data);
+            }
+          } else if (d.Status == State:Owned && d.Holders.isElement(in_msg.Requestor)) {
+            trigger(Event:OwnedHasCopy, in_msg.addr, data);
+          } else if (d.Status == State:Owned && d.Holders.count() == 1) {
+            trigger(Event:OwnedAlone, in_msg.addr, data);
+          } else {
+            trigger(Event:GetX, in_msg.addr, data);
+          }
         }
       }
     }
   }
 
-  // ACTIONS
-  action(aa_sendAck, "aA", desc="Send ack to L1"){
-    peek(responseL2Network_in, ResponseMsg) {
-      enqueue(responseL2Network_out, ResponseMsg, to_l1_latency) {
-        out_msg.addr := address;
-        out_msg.Type := CoherenceResponseType:L2_ACK;
-        out_msg.Sender := machineID;
-        out_msg.Destination.add(tbe.L1_GetX_ID);
-        out_msg.MessageSize := MessageSizeType:Response_Control;
+  action(remember, "r", desc="Serialize by address until grant is installed") {
+    peek(request_in, RequestMsg) {
+      // Let ProtocolTrace independently replay the full map, including
+      // same-address requests racing between the two sockets.
+      if (machineCount(MachineType:L2Cache) > 1) {
+        APPEND_TRANSITION_COMMENT("req=");
+        APPEND_TRANSITION_COMMENT(machineIDToNodeID(in_msg.Requestor));
       }
+      home(address).Requestor := in_msg.Requestor;
+      home(address).HasCopy := home(address).Holders.isElement(in_msg.Requestor);
+      home(address).Write := in_msg.Type != CoherenceRequestType:GETS;
     }
   }
-
-  action(aa_sendack, "aa", desc="Send ack to L1"){
-    peek(requestL2Network_in, RequestMsg) {
-      enqueue(responseL2Network_out, ResponseMsg, to_l1_latency) {
+  action(readLine, "rd", desc="Fetch data from the selected memory backend") {
+    assert(home(address).Status != State:Owned && home(address).Status != State:OwnedX);
+    // Match each DRAM read to its original core, including a GETX
+    // issued after invalidation. The local backend uses its own sender.
+    DPRINTF(NumaTransactions, "NUMA_ORIGIN %llu %#x %d\n",
+            clockEdge(), address, machineIDToNodeID(home(address).Requestor));
+    if (isCxl(address)) {
+      enqueue(cxl_out, CXLMsg, backend_latency) {
         out_msg.addr := address;
-        out_msg.Type := CoherenceResponseType:L2_ACK;
-        out_msg.Sender := machineID;
-        out_msg.Destination.add(tbe.L1_GetX_ID);
-        out_msg.MessageSize := MessageSizeType:Response_Control;
+        if (home(address).Status == State:S) { out_msg.Type := CXLType:MemRdShared; }
+        else { out_msg.Type := CXLType:MemRd; }
       }
-    }
-  }
-
-  action(a_issueGetsToMemory, "as", desc="fetch data from memory") {
-    peek(requestL2Network_in, RequestMsg) {
-      enqueue(DirRequestL2Network_out, RequestMsg, l2_request_latency) {
+    } else if (directLocal(address)) {
+      enqueue(local_out, MemoryMsg, local_latency) {
         out_msg.addr := address;
-        out_msg.Type := CoherenceRequestType:GETS;
-        out_msg.Requestor := in_msg.Requestor;
-        out_msg.Destination.add(mapAddressToMachine(address, MachineType:Directory));
-        out_msg.MessageSize := MessageSizeType:Control;
-        out_msg.AccessMode := in_msg.AccessMode;
-        out_msg.Prefetch := in_msg.Prefetch;
+        out_msg.Type := MemoryRequestType:MEMORY_READ;
+        out_msg.Len := 0;
+        out_msg.MessageSize := MessageSizeType:Request_Control;
       }
-    }
-  }
-
-  action(a_issueGetxToMemory, "ax", desc="fetch data from memory") {
-    peek(requestL2Network_in, RequestMsg) {
-      enqueue(DirRequestL2Network_out, RequestMsg, l2_request_latency) {
+    } else {
+      enqueue(memory_out, MemoryMsg, backend_latency) {
         out_msg.addr := address;
-        out_msg.Type := CoherenceRequestType:GETX;
-        out_msg.Requestor := in_msg.Requestor;
-        out_msg.Destination.add(mapAddressToMachine(address, MachineType:Directory));
-        out_msg.MessageSize := MessageSizeType:Control;
-        out_msg.AccessMode := in_msg.AccessMode;
-        out_msg.Prefetch := in_msg.Prefetch;
-      }
-    }
-  }
-
-  action(b_forwardRequestToExclusive, "b", desc="Forward request to the exclusive L1") {
-    peek(requestL2Network_in, RequestMsg) {
-      enqueue(L1RequestL2Network_out, RequestMsg, to_l1_latency) {
-        assert(is_valid(cache_entry));
-        out_msg.addr := address;
-        out_msg.Type := in_msg.Type;
-        out_msg.Requestor := machineID;
-        out_msg.Destination.add(in_msg.Requestor);
+        out_msg.Type := MemoryRequestType:MEMORY_READ;
+        out_msg.Len := 0;
         out_msg.MessageSize := MessageSizeType:Request_Control;
       }
     }
   }
-
-  action(c_modifiedReplacement, "c", desc="Send data to memory") {
-    enqueue(DirRequestL2Network_out, RequestMsg, l2_request_latency) {
-      assert(is_valid(cache_entry));
+  action(promote, "p", desc="Acquire permission for cached shared data") {
+    assert(isCxl(address));
+    enqueue(cxl_out, CXLMsg, backend_latency) {
       out_msg.addr := address;
-      out_msg.Type := CoherenceRequestType:PUTM;
+      out_msg.Type := CXLType:MemInv;
+    }
+  }
+  action(forwardShared, "fs", desc="Choose exactly one tracked source") {
+    assert(!home(address).HasCopy);
+    assert(!home(address).Holders.isEmpty());
+    assert(is_invalid(cache_entry));
+    // ccNUMA assigns contiguous L1 IDs 0..3 and 4..7. Mask the full map
+    // at arbitration, without observing private states or changing Holders.
+    // A donor racing PUTX still owns its TBE until the home can retire it.
+    MachineID donor := home(address).Holders.smallestElement();
+    if (local_c2c) {
+      assert(machineCount(MachineType:L1Cache) == 8);
+      int base := 0;
+      if (IDToInt(machineIDToNodeID(home(address).Requestor)) >= 4) {
+        base := 4;
+      }
+      NetDest socketMask;
+      socketMask.add(createMachineID(MachineType:L1Cache, intToID(base)));
+      socketMask.add(createMachineID(MachineType:L1Cache, intToID(base + 1)));
+      socketMask.add(createMachineID(MachineType:L1Cache, intToID(base + 2)));
+      socketMask.add(createMachineID(MachineType:L1Cache, intToID(base + 3)));
+      NetDest nearby := home(address).Holders.AND(socketMask);
+      if (!nearby.isEmpty()) {
+        donor := nearby.smallestElement();
+      }
+    }
+    assert(home(address).Holders.isElement(donor));
+    assert(donor != home(address).Requestor);
+    enqueue(probe_out, ExProbeMsg, home_latency) {
+      out_msg.addr := address;
+      out_msg.Type := ExProbeType:ReadShared;
+      out_msg.Requestor := home(address).Requestor;
+      out_msg.Destination.add(donor);
+      out_msg.MessageSize := MessageSizeType:Control;
+    }
+  }
+  action(forward, "f", desc="Downgrade owner or transfer directly to writer") {
+    assert(home(address).Holders.count() == 1);
+    enqueue(probe_out, ExProbeMsg, home_latency) {
+      out_msg.addr := address;
+      out_msg.Requestor := home(address).Requestor;
+      out_msg.Destination := home(address).Holders;
+      out_msg.MessageSize := MessageSizeType:Control;
+      if (home(address).Write) { out_msg.Type := ExProbeType:GETX; }
+      else { out_msg.Type := ExProbeType:GETS; }
+    }
+  }
+  action(excludeWriter, "ex", desc="Never invalidate the upgrading writer") {
+    home(address).Holders.remove(home(address).Requestor);
+  }
+  action(invalidate, "iv", desc="Recall every remaining private copy") {
+    assert(home(address).Holders.count() > 0);
+    enqueue(probe_out, ExProbeMsg, home_latency) {
+      out_msg.addr := address;
+      out_msg.Type := ExProbeType:INV;
       out_msg.Requestor := machineID;
-      out_msg.Destination.add(mapAddressToMachine(address, MachineType:Directory));
-      out_msg.DataBlk := cache_entry.DataBlk;
-      out_msg.Dirty := cache_entry.Dirty;
-      out_msg.MessageSize := MessageSizeType:Response_Data;
+      out_msg.Destination := home(address).Holders;
+      out_msg.MessageSize := MessageSizeType:Control;
     }
   }
-
-  action(c_exclusiveCleanReplacement, "cc", desc="Send ack to memory for clean replacement") {
-    enqueue(responseL2Network_out, ResponseMsg, l2_response_latency) {
+  action(invalidateReaders, "ior", desc="Retain the dirty source until other readers leave") {
+    assert(!home(address).HasCopy && home(address).Holders.count() > 1);
+    enqueue(probe_out, ExProbeMsg, home_latency) {
       out_msg.addr := address;
-      out_msg.Type := CoherenceResponseType:ACK;
-      out_msg.Sender := machineID;
-      out_msg.Destination.add(mapAddressToMachine(address, MachineType:Directory));
-      out_msg.MessageSize := MessageSizeType:Response_Control;
-    }
-  }
-
-  action(ct_exclusiveReplacementFromTBE, "ct", desc="Send data to memory") {
-    enqueue(responseL2Network_out, ResponseMsg, l2_response_latency) {
-      assert(is_valid(tbe));
-      out_msg.addr := address;
-      out_msg.Type := CoherenceResponseType:MEMORY_DATA;
-      out_msg.Sender := machineID;
-      out_msg.Destination.add(mapAddressToMachine(address, MachineType:Directory));
-      out_msg.DataBlk := tbe.DataBlk;
-      out_msg.Dirty := tbe.Dirty;
-      out_msg.MessageSize := MessageSizeType:Response_Data;
-    }
-  }
-
-  action(dd_sendExclusiveDataToRequestor, "dd", desc="Send data from cache to reqeustor") {
-    peek(requestL2Network_in, RequestMsg) {
-      enqueue(responseL2Network_out, ResponseMsg, l2_response_latency) {
-        assert(is_valid(cache_entry));
-        out_msg.addr := address;
-        out_msg.Type := CoherenceResponseType:DATA_EXCLUSIVE;
-        out_msg.Sender := machineID;
-        out_msg.Destination.add(in_msg.Requestor);
-        out_msg.DataBlk := cache_entry.DataBlk;
-        out_msg.MessageSize := MessageSizeType:Response_Data;
-      }
-    }
-  }
-
-  action(ds_sendSharedDataToRequestor, "ds", desc="Send data from cache to reqeustor") {
-    peek(requestL2Network_in, RequestMsg) {
-      enqueue(responseL2Network_out, ResponseMsg, l2_response_latency) {
-        assert(is_valid(cache_entry));
-        out_msg.addr := address;
-        out_msg.Type := CoherenceResponseType:DATA;
-        out_msg.Sender := machineID;
-        out_msg.Destination.add(in_msg.Requestor);
-        out_msg.DataBlk := cache_entry.DataBlk;
-        out_msg.MessageSize := MessageSizeType:Response_Data;
-        out_msg.AckCount := 0;
-      }
-    }
-  }
-
-  action(dm_sendModifiedDataToRequestor, "dm", desc="Send data from cache to reqeustor") {
-    peek(requestL2Network_in, RequestMsg) {
-      enqueue(responseL2Network_out, ResponseMsg, l2_response_latency) {
-        assert(is_valid(cache_entry));
-        out_msg.addr := address;
-        out_msg.Type := CoherenceResponseType:DATA_MODIFIED;
-        out_msg.Sender := machineID;
-        out_msg.Destination.add(in_msg.Requestor);
-        out_msg.DataBlk := cache_entry.DataBlk;
-        out_msg.MessageSize := MessageSizeType:Response_Data;
-        out_msg.Dirty := cache_entry.Dirty;
-      }
-    }
-  }
-
-  action(dm_sendModifiedDataToResponsor, "dm_r", desc="Send data from cache to reqeustor") {
-    peek(responseL2Network_in, ResponseMsg) {
-      enqueue(responseL2Network_out, ResponseMsg, l2_response_latency) {
-        assert(is_valid(cache_entry));
-        out_msg.addr := address;
-        out_msg.Type := CoherenceResponseType:DATA_MODIFIED;
-        out_msg.Sender := machineID;
-        out_msg.Destination.add(in_msg.Sender);
-        out_msg.DataBlk := cache_entry.DataBlk;
-        out_msg.MessageSize := MessageSizeType:Response_Data;
-        out_msg.Dirty := cache_entry.Dirty;
-      }
-    }
-  }
-
-  action(e_sendDataToGetSRequestors, "e", desc="Send data from cache to all GetS IDs") {
-    assert(is_valid(tbe));
-    assert(tbe.L1_GetS_IDs.count() > 0);
-    enqueue(responseL2Network_out, ResponseMsg, to_l1_latency) {
-      assert(is_valid(cache_entry));
-      out_msg.addr := address;
-      out_msg.Type := CoherenceResponseType:DATA;
-      out_msg.Sender := machineID;
-      out_msg.Destination := tbe.L1_GetS_IDs;  // internal nodes
-      out_msg.DataBlk := cache_entry.DataBlk;
-      out_msg.MessageSize := MessageSizeType:Response_Data;
-    }
-  }
-
-  action(ex_sendExclusiveDataToGetSRequestors, "ex", desc="Send data from cache to all GetS IDs") {
-    assert(is_valid(tbe));
-    assert(tbe.L1_GetS_IDs.count() == 1);
-    enqueue(responseL2Network_out, ResponseMsg, to_l1_latency) {
-      assert(is_valid(cache_entry));
-      out_msg.addr := address;
-      out_msg.Type := CoherenceResponseType:DATA_EXCLUSIVE;
-      out_msg.Sender := machineID;
-      out_msg.Destination := tbe.L1_GetS_IDs;  // internal nodes
-      out_msg.DataBlk := cache_entry.DataBlk;
-      out_msg.MessageSize := MessageSizeType:Response_Data;
-    }
-  }
-
-  action(ee_sendDataToGetXRequestor, "ee", desc="Send data from cache to GetX ID") {
-    enqueue(responseL2Network_out, ResponseMsg, to_l1_latency) {
-      assert(is_valid(tbe));
-      assert(is_valid(cache_entry));
-      out_msg.addr := address;
-      out_msg.Type := CoherenceResponseType:DATA;
-      out_msg.Sender := machineID;
-      out_msg.Destination.add(tbe.L1_GetX_ID);
-      DPRINTF(RubySlicc, "%s\n", out_msg.Destination);
-      out_msg.DataBlk := cache_entry.DataBlk;
-      DPRINTF(RubySlicc, "Address: %#x, Destination: %s, DataBlock: %s\n",
-              out_msg.addr, out_msg.Destination, out_msg.DataBlk);
-      out_msg.MessageSize := MessageSizeType:Response_Data;
-    }
-  }
-
-  action(ff_deallocateCacheBlock, "\f", desc="Deallocate L2 cache block.") {
-    if(L2cache.isTagPresent(address)){
-      L2cache.deallocate(address);
-    }
-    unset_cache_entry();
-  }
-
-  // SNOOP FILTER ACTIONS
-  action(sli_sendInvToL1, "sli", desc="send inv to L1 because of M downgrade"){
-    peek(requestL2Network_in, RequestMsg){
-      enqueue(L1RequestL2Network_out, RequestMsg, to_l1_latency){
-        out_msg.addr := address;
-        out_msg.Type := CoherenceRequestType:MEM_INV;
-        out_msg.Requestor := machineID;
-        out_msg.Destination := in_msg.FinalDestination;
-        out_msg.MessageSize := MessageSizeType:Control;
-      }
-    }
-  }
-
-  action(smd_sendMinusToDir, "smd", desc="send Minus to the dir") {
-    peek(requestL2Network_in, RequestMsg){
-      enqueue(DirRequestL2Network_out, RequestMsg, l2_request_latency){
-        out_msg.addr := address;
-        out_msg.Type := CoherenceRequestType:MINUSSHARER;
-        out_msg.Requestor := in_msg.Requestor;
-        out_msg.Destination.add(mapAddressToMachine(address, MachineType:Directory));
-        out_msg.MessageSize := MessageSizeType:Control;
-      }
-    }
-  }
-
-  action(sir_sendInvalidationToDir, "sir", desc="send Remove to the dir") {
-    enqueue(DirRequestL2Network_out, RequestMsg, l2_request_latency) {
-      out_msg.addr := address;
-      out_msg.Type := CoherenceRequestType:INV;
+      out_msg.Type := ExProbeType:INV;
       out_msg.Requestor := machineID;
-      out_msg.Destination.add(mapAddressToMachine(address, MachineType:Directory));
-      out_msg.MessageSize := MessageSizeType:Response_Data;
+      out_msg.Destination := home(address).Holders;
+      out_msg.Destination.remove(home(address).DirtyOwner);
+      out_msg.MessageSize := MessageSizeType:Control;
     }
   }
-
-  action(sfce_sentry, "sfs", desc="create snoop filter entry") {
-    peek(requestL2Network_in, RequestMsg) {
-      enqueue(DirRequestL2Network_out, RequestMsg, l2_request_latency) {
-        out_msg.addr := address;
-        out_msg.Type := CoherenceRequestType:CREATES;
-        out_msg.OriginalRequestor := in_msg.Requestor;
-        out_msg.Requestor := machineID;
-        out_msg.Destination.add(mapAddressToMachine(address, MachineType:Directory));
-        out_msg.MessageSize := MessageSizeType:Control;
-      }
-    }
-  }
-
-  action(sfce_eentry, "sfe", desc="create snoop filter entry") {
-    peek(requestL2Network_in, RequestMsg) {
-      enqueue(DirRequestL2Network_out, RequestMsg, l2_request_latency) {
-        out_msg.addr := address;
-        out_msg.Type := CoherenceRequestType:CREATEE;
-        out_msg.OriginalRequestor := in_msg.Requestor;
-        out_msg.Requestor := machineID;
-        out_msg.Destination.add(mapAddressToMachine(address, MachineType:Directory));
-        out_msg.MessageSize := MessageSizeType:Control;
-      }
-    }
-  }
-
-  action(sfce_mentry, "sfm", desc="create snoop filter entry") {
-    peek(requestL2Network_in, RequestMsg) {
-      enqueue(DirRequestL2Network_out, RequestMsg, l2_request_latency) {
-        out_msg.addr := address;
-        out_msg.Type := CoherenceRequestType:CREATEM;
-        out_msg.OriginalRequestor := in_msg.Requestor;
-        out_msg.Requestor := machineID;
-        out_msg.Destination.add(mapAddressToMachine(address, MachineType:Directory));
-        out_msg.MessageSize := MessageSizeType:Control;
-      }
-    }
-  }
-
-  // OTHER ACTIONS
-  action(i_allocateTBE, "i", desc="Allocate TBE for request") {
-    check_allocate(TBEs);
-    assert(is_valid(cache_entry));
-    TBEs.allocate(address);
-    set_tbe(TBEs[address]);
-    tbe.L1_GetS_IDs.clear();
-    tbe.DataBlk := cache_entry.DataBlk;
-    tbe.Dirty := cache_entry.Dirty;
-  }
-
-  action(s_deallocateTBE, "s", desc="Deallocate external TBE") {
-    TBEs.deallocate(address);
-    unset_tbe();
-  }
-
-  action(jj_popRequestQueue, "\j", desc="Pop incoming L1 request queue") {
-    Tick delay := requestL2Network_in.dequeue(clockEdge());
-    profileMsgDelay(0, ticksToCycles(delay));
-  }
-
-  action(o_popIncomingResponseQueue, "o", desc="Pop Incoming Response queue") {
-    Tick delay := responseL2Network_in.dequeue(clockEdge());
-    profileMsgDelay(1, ticksToCycles(delay));
-  }
-
-  action(m_writeDataToCache, "m", desc="Write data from response queue to cache") {
-    peek(responseL2Network_in, ResponseMsg) {
-      assert(is_valid(cache_entry));
-      cache_entry.DataBlk := in_msg.DataBlk;
+  action(recordSource, "src", desc="Record the sole cache responsible for stale memory") {
+    peek(response_in, ResponseMsg) {
+      assert(owned);
+      APPEND_TRANSITION_COMMENT("owner=");
+      APPEND_TRANSITION_COMMENT(machineIDToNodeID(in_msg.Sender));
       if (in_msg.Dirty) {
-        cache_entry.Dirty := in_msg.Dirty;
+        home(address).DirtyOwner := in_msg.Sender;
+        if (selective_owner_migration) { home(address).Migrated := false; }
+      }
+    }
+    response_in.dequeue(clockEdge());
+  }
+  // A policy lookup uses the existing eight-bit holder vector plus one
+  // directory bit. Hold the actual packet on its input queue. Recycling
+  // schedules a later controller wakeup without injecting a network packet.
+  action(checkDuty, "ckdt", desc="Charge lookup and selection latency on both outcomes") {
+    assert(owned && owner_migration && selective_owner_migration);
+    assert(is_invalid(cache_entry) && home(address).Holders.count() > 1);
+    assert(owner_decision_latency > intToCycles(0));
+    if (lru_owner_migration) { home(address).Skipped := false; }
+    APPEND_TRANSITION_COMMENT("check=");
+    APPEND_TRANSITION_COMMENT(machineIDToNodeID(home(address).DirtyOwner));
+    if (home(address).Migrated) { APPEND_TRANSITION_COMMENT(":1:"); }
+    else { APPEND_TRANSITION_COMMENT(":0:"); }
+    APPEND_TRANSITION_COMMENT(home(address).Holders.count() - 1);
+    request_in.recycle(clockEdge(), cyclesToTicks(owner_decision_latency));
+  }
+  // There is one transaction per address. Reuse the idle Requestor field
+  // for its single outstanding candidate. Keep the original PUTX in the
+  // request buffer and its data in the private TBE until the handshake ends.
+  action(offerDuty, "ofd", desc="Prefer a reader near Home for the control round trip") {
+    assert(owned && owner_migration && is_invalid(cache_entry));
+    assert(machineCount(MachineType:L1Cache) == 8);
+    assert(home(address).Holders.isElement(home(address).DirtyOwner));
+    NetDest candidates := home(address).Holders;
+    candidates.remove(home(address).DirtyOwner);
+    if (lru_owner_migration && home(address).Skipped) {
+      candidates.remove(home(address).ColdReader);
+    }
+    assert(!candidates.isEmpty());
+    int base := 0;
+    if (IDToInt(machineIDToNodeID(machineID)) == 1) { base := 4; }
+    NetDest mask;
+    mask.add(createMachineID(MachineType:L1Cache, intToID(base)));
+    mask.add(createMachineID(MachineType:L1Cache, intToID(base + 1)));
+    mask.add(createMachineID(MachineType:L1Cache, intToID(base + 2)));
+    mask.add(createMachineID(MachineType:L1Cache, intToID(base + 3)));
+    NetDest nearby := candidates.AND(mask);
+    if (nearby.isEmpty()) {
+      home(address).Requestor := candidates.smallestElement();
+    } else {
+      home(address).Requestor := nearby.smallestElement();
+    }
+    if (home(address).Status == State:Owned || home(address).Status == State:Deciding) {
+      APPEND_TRANSITION_COMMENT("move=");
+      APPEND_TRANSITION_COMMENT(machineIDToNodeID(home(address).DirtyOwner));
+    }
+    APPEND_TRANSITION_COMMENT(":");
+    APPEND_TRANSITION_COMMENT(machineIDToNodeID(home(address).Requestor));
+    enqueue(probe_out, ExProbeMsg, home_latency) {
+      out_msg.addr := address;
+      out_msg.Type := ExProbeType:Adopt;
+      out_msg.Requestor := machineID;
+      out_msg.Destination.add(home(address).Requestor);
+      out_msg.MessageSize := MessageSizeType:Control;
+    }
+  }
+  action(commitDuty, "cmdt", desc="Only a positive, matched response retires the old owner") {
+    if (selective_owner_migration) {
+      assert(!home(address).Migrated);
+      home(address).Migrated := true;
+    }
+    APPEND_TRANSITION_COMMENT("new=");
+    APPEND_TRANSITION_COMMENT(machineIDToNodeID(home(address).Requestor));
+    home(address).Holders.remove(home(address).DirtyOwner);
+    home(address).DirtyOwner := home(address).Requestor;
+    response_in.dequeue(clockEdge());
+  }
+  action(declineDuty, "cold", desc="Veto without dropping the sharer from the full map") {
+    assert(lru_owner_migration && !home(address).Migrated);
+    APPEND_TRANSITION_COMMENT("cold=");
+    APPEND_TRANSITION_COMMENT(machineIDToNodeID(home(address).Requestor));
+    home(address).Skipped := true;
+    home(address).ColdReader := home(address).Requestor;
+    response_in.dequeue(clockEdge());
+  }
+  action(rejectDuty, "rjdt", desc="Remove a reader which already has a clean PUTX in flight") {
+    if (home(address).Holders.count() == 2 ||
+        (home(address).Skipped && home(address).Holders.count() == 3)) {
+      APPEND_TRANSITION_COMMENT("nack=");
+    } else {
+      APPEND_TRANSITION_COMMENT("retry=");
+    }
+    APPEND_TRANSITION_COMMENT(machineIDToNodeID(home(address).Requestor));
+    home(address).Holders.remove(home(address).Requestor);
+    response_in.dequeue(clockEdge());
+  }
+  action(releaseSharedOwner, "rso", desc="Write back when only clean readers remain") {
+    peek(request_in, RequestMsg) {
+      assert(owned && in_msg.Dirty);
+      assert(home(address).DirtyOwner == in_msg.Requestor);
+      if (isCxl(address)) {
+        enqueue(cxl_out, CXLMsg, backend_latency) {
+          out_msg.addr := address;
+          out_msg.Type := CXLType:MemWrShared;
+          out_msg.DataBlk := in_msg.DataBlk;
+        }
+      } else if (directLocal(address)) {
+        enqueue(local_out, MemoryMsg, local_latency) {
+          out_msg.addr := address;
+          out_msg.Type := MemoryRequestType:MEMORY_WB;
+          out_msg.DataBlk := in_msg.DataBlk;
+          out_msg.Len := 0;
+          out_msg.MessageSize := MessageSizeType:Writeback_Data;
+        }
+      } else {
+        enqueue(memory_out, MemoryMsg, backend_latency) {
+          out_msg.addr := address;
+          out_msg.Type := MemoryRequestType:MEMORY_WB;
+          out_msg.DataBlk := in_msg.DataBlk;
+          out_msg.Len := 0;
+          out_msg.MessageSize := MessageSizeType:Writeback_Data;
+        }
       }
     }
   }
-
-  action(mr_writeDataToCacheFromRequest, "mr", desc="Write data from response queue to cache") {
-    peek(requestL2Network_in, RequestMsg) {
-      assert(is_valid(cache_entry));
-      if (in_msg.Dirty) {
-        cache_entry.DataBlk := in_msg.DataBlk;
-        cache_entry.Dirty := in_msg.Dirty;
+  action(dropResponder, "dr", desc="Consume one outstanding invalidation") {
+    peek(response_in, ResponseMsg) {
+      if (machineCount(MachineType:L2Cache) > 1) {
+        APPEND_TRANSITION_COMMENT("ack=");
+        APPEND_TRANSITION_COMMENT(machineIDToNodeID(in_msg.Sender));
+      }
+      home(address).Holders.remove(in_msg.Sender);
+    }
+    response_in.dequeue(clockEdge());
+  }
+  action(addHolder, "ah", desc="Register new holder") {
+    home(address).Holders.add(home(address).Requestor);
+  }
+  action(setOwner, "so", desc="Register sole owner") {
+    home(address).Holders.clear();
+    home(address).Holders.add(home(address).Requestor);
+  }
+  action(writeDowngrade, "wd", desc="Make memory current before granting shared access") {
+    peek(response_in, ResponseMsg) {
+      if (isCxl(address)) {
+        enqueue(cxl_out, CXLMsg, backend_latency) {
+          out_msg.addr := address;
+          out_msg.Type := CXLType:MemWrShared;
+          out_msg.DataBlk := in_msg.DataBlk;
+        }
+      } else if (directLocal(address)) {
+        enqueue(local_out, MemoryMsg, local_latency) {
+          out_msg.addr := address;
+          out_msg.Type := MemoryRequestType:MEMORY_WB;
+          out_msg.DataBlk := in_msg.DataBlk;
+          out_msg.Len := 0;
+          out_msg.MessageSize := MessageSizeType:Writeback_Data;
+        }
+      } else {
+        enqueue(memory_out, MemoryMsg, backend_latency) {
+          out_msg.addr := address;
+          out_msg.Type := MemoryRequestType:MEMORY_WB;
+          out_msg.DataBlk := in_msg.DataBlk;
+          out_msg.Len := 0;
+          out_msg.MessageSize := MessageSizeType:Writeback_Data;
+        }
       }
     }
+    response_in.dequeue(clockEdge());
   }
-
-  action(q_updateAck, "q", desc="update pending ack count") {
-    peek(responseL2Network_in, ResponseMsg) {
-      assert(is_valid(tbe));
-      tbe.pendingAcks := tbe.pendingAcks - in_msg.AckCount;
-      APPEND_TRANSITION_COMMENT(in_msg.AckCount);
-      APPEND_TRANSITION_COMMENT(" p: ");
-      APPEND_TRANSITION_COMMENT(tbe.pendingAcks);
-    }
-  }
-
-  action(qq_writeDataToTBE, "\qq", desc="Write data from response queue to TBE") {
-    peek(responseL2Network_in, ResponseMsg) {
-      assert(is_valid(tbe));
-      tbe.DataBlk := in_msg.DataBlk;
-      tbe.Dirty := in_msg.Dirty;
-    }
-  }
-
-  action(ss_recordGetSL1ID, "\s", desc="Record L1 GetS for load response") {
-    peek(requestL2Network_in, RequestMsg) {
-      assert(is_valid(tbe));
-      tbe.L1_GetS_IDs.add(in_msg.Requestor);
-    }
-  }
-
-  action(xx_recordGetXL1ID, "\x", desc="Record L1 GetX for store response") {
-    peek(requestL2Network_in, RequestMsg) {
-      assert(is_valid(tbe));
-      tbe.L1_GetX_ID := in_msg.Requestor;
-    }
-  }
-
-  action(sa_recordPendingAck, "\sa", desc="Record pendingAck count"){
-    peek(requestL2Network_in, RequestMsg){
-      tbe.pendingAcks := in_msg.FinalDestination.count();
-    }
-  }
-
-  action(xo_recordOriGetXL1, "\xo", desc="Record OriginalRequestor"){
-    peek(requestL2Network_in, RequestMsg){
-      assert(is_valid((tbe)));
-      tbe.L1_GetX_ID := in_msg.Requestor;
-    }
-  }
-
-  action(set_setMRU, "\set", desc="set the MRU entry") {
-    L2cache.setMRU(address);
-  }
-
-  action(qq_allocateL2CacheBlock, "\q", desc="Set L2 cache tag equal to tag of block B.") {
-    if (is_invalid(cache_entry)) {
-      set_cache_entry(L2cache.allocate(address, new Entry));
-    }
-  }
-
-  action(rr_deallocateL2CacheBlock, "\r", desc="Deallocate L2 cache block.  Sets the cache to not present, allowing a replacement in parallel with a fetch.") {
-    L2cache.deallocate(address);
-    unset_cache_entry();
-  }
-
-  action(spa_sendPutAck, "spa", desc="Send writeback ACK") {
-    peek(requestL2Network_in, RequestMsg) {
-      enqueue(responseL2Network_out, ResponseMsg, to_l1_latency) {
+  action(rejectUpgrade, "ru", desc="Tell the losing SC that its copy is invalid") {
+    peek(request_in, RequestMsg) {
+      enqueue(grant_out, ResponseMsg, home_latency) {
         out_msg.addr := address;
-        out_msg.Type := CoherenceResponseType:PUT_ACK;
+        out_msg.Type := CoherenceResponseType:INV;
         out_msg.Sender := machineID;
         out_msg.Destination.add(in_msg.Requestor);
         out_msg.MessageSize := MessageSizeType:Response_Control;
       }
     }
   }
-
-  action(uu_profileMiss, "\um", desc="Profile the demand miss") {
-    L2cache.profileDemandMiss();
+  action(grantUpgrade, "gu", desc="Sharer already has the data") {
+    enqueue(grant_out, ResponseMsg, home_latency) {
+      out_msg.addr := address;
+      out_msg.Type := CoherenceResponseType:ACK;
+      out_msg.Sender := machineID;
+      out_msg.Dirty := home(address).Status == State:Owned ||
+                       home(address).Status == State:OwnedUpgrade;
+      out_msg.Destination.add(home(address).Requestor);
+      out_msg.MessageSize := MessageSizeType:Response_Control;
+    }
   }
-
-  action(uu_profileHit, "\uh", desc="Profile the demand hit") {
+  action(grantFill, "gf", desc="Forward memory data to requester") {
+    enqueue(grant_out, ResponseMsg, home_latency) {
+      out_msg.addr := address;
+      out_msg.Sender := machineID;
+      out_msg.Destination.add(home(address).Requestor);
+      out_msg.MessageSize := MessageSizeType:Response_Data;
+      if (isCxl(address)) {
+        peek(backend_in, CXLMsg) { out_msg.DataBlk := in_msg.DataBlk; }
+      } else if (directLocal(address)) {
+        peek(local_in, MemoryMsg) { out_msg.DataBlk := in_msg.DataBlk; }
+      } else {
+        peek(backend_in, MemoryMsg) { out_msg.DataBlk := in_msg.DataBlk; }
+      }
+      if (home(address).Status == State:Fill && !home(address).Write) {
+        out_msg.Type := CoherenceResponseType:DATA_EXCLUSIVE;
+      } else { out_msg.Type := CoherenceResponseType:DATA; }
+    }
+  }
+  action(grantVictim, "gv", desc="Move victim into private hierarchy") {
+    assert(is_valid(cache_entry));
+    enqueue(grant_out, ResponseMsg, home_latency) {
+      out_msg.addr := address;
+      out_msg.Sender := machineID;
+      out_msg.Destination.add(home(address).Requestor);
+      out_msg.MessageSize := MessageSizeType:Response_Data;
+      out_msg.DataBlk := cache_entry.DataBlk;
+      out_msg.Dirty := cache_entry.Dirty;
+      if (home(address).Write) { out_msg.Type := CoherenceResponseType:DATA; }
+      else { out_msg.Type := CoherenceResponseType:DATA_EXCLUSIVE; }
+    }
     L2cache.profileDemandHit();
   }
-
-  action(zz_stallAndWaitL1RequestQueue, "zz", desc="recycle L1 request queue") {
-    stall_and_wait(requestL2Network_in, address);
+  action(releaseVictim, "rv", desc="Return permission and any dirty bytes") {
+    assert(is_valid(cache_entry));
+    if (isCxl(address)) {
+      enqueue(cxl_out, CXLMsg, backend_latency) {
+        out_msg.addr := address;
+        if (cache_entry.Dirty) {
+          out_msg.Type := CXLType:MemWr;
+          out_msg.DataBlk := cache_entry.DataBlk;
+        } else { out_msg.Type := CXLType:MemClnEvct; }
+      }
+    } else if (directLocal(address)) {
+      assert(cache_entry.Dirty);
+      enqueue(local_out, MemoryMsg, local_latency) {
+        out_msg.addr := address;
+        out_msg.Type := MemoryRequestType:MEMORY_WB;
+        out_msg.DataBlk := cache_entry.DataBlk;
+        out_msg.Len := 0;
+        out_msg.MessageSize := MessageSizeType:Writeback_Data;
+      }
+    } else {
+      assert(cache_entry.Dirty);
+      enqueue(memory_out, MemoryMsg, backend_latency) {
+        out_msg.addr := address;
+        out_msg.Type := MemoryRequestType:MEMORY_WB;
+        out_msg.DataBlk := cache_entry.DataBlk;
+        out_msg.Len := 0;
+        out_msg.MessageSize := MessageSizeType:Writeback_Data;
+      }
+    }
   }
-
-  action(zn_recycleResponseNetwork, "zn", desc="recycle memory request") {
-    responseL2Network_in.recycle(clockEdge(), cyclesToTicks(recycle_latency));
+  action(removeVictim, "dv", desc="Exclusivity requires removing the L2 copy") {
+    L2cache.deallocate(address);
+    unset_cache_entry();
   }
-
-  action(kd_wakeUpDependents, "kd", desc="wake-up dependents") {
-    wakeUpBuffers(address);
+  action(installVictim, "v", desc="Save data even on a clean eviction") {
+    assert(is_invalid(cache_entry));
+    set_cache_entry(L2cache.allocate(address, new Entry));
+    peek(request_in, RequestMsg) {
+      cache_entry.DataBlk := in_msg.DataBlk;
+      if (home(address).Status == State:Owned) {
+        assert(in_msg.Requestor == home(address).DirtyOwner && in_msg.Dirty);
+      }
+      cache_entry.Dirty := (home(address).Status == State:O ||
+                            home(address).Status == State:Owned) && in_msg.Dirty;
+    }
+    L2cache.setMRU(address);
   }
-
-  //*****************************************************
-  // TRANSITIONS
-  //*****************************************************
-
-
-  //===============================================
-  // BASE STATE - I
-
-  // Transitions from I (Idle)
-  transition(I, L1_GetS){
-    a_issueGetsToMemory;
-    uu_profileMiss;
-    jj_popRequestQueue;
+  action(dropHolder, "dh", desc="Remove departing private cache") {
+    peek(request_in, RequestMsg) {
+      if (home(address).Status == State:Owned || home(address).Status == State:Deciding) {
+        assert(in_msg.Dirty == (in_msg.Requestor == home(address).DirtyOwner));
+      }
+      if (machineCount(MachineType:L2Cache) > 1) {
+        APPEND_TRANSITION_COMMENT("put=");
+        APPEND_TRANSITION_COMMENT(machineIDToNodeID(in_msg.Requestor));
+      }
+      home(address).Holders.remove(in_msg.Requestor);
+    }
   }
+  action(putAck, "pa", desc="Free the corresponding L1 eviction TBE") {
+    peek(request_in, RequestMsg) {
+      enqueue(grant_out, ResponseMsg, home_latency) {
+        out_msg.addr := address;
+        out_msg.Sender := machineID;
+        out_msg.Destination.add(in_msg.Requestor);
+        out_msg.Type := CoherenceResponseType:WB_ACK;
+        out_msg.MessageSize := MessageSizeType:Response_Control;
+      }
+    }
+  }
+  action(traceStale, "tst", desc="Identify completion of a retired PUTX") {
+    peek(request_in, RequestMsg) {
+      if (owner_migration) {
+        assert(!home(address).Holders.isElement(in_msg.Requestor));
+        APPEND_TRANSITION_COMMENT("stale=");
+        APPEND_TRANSITION_COMMENT(machineIDToNodeID(in_msg.Requestor));
+      }
+    }
+  }
+  action(notifyClean, "ncl", desc="Release SF A permission without sending line data") {
+    assert(owned && isCxl(address));
+    enqueue(cxl_out, CXLMsg, backend_latency) {
+      out_msg.addr := address;
+      out_msg.Type := CXLType:MemClnShared;
+    }
+  }
+  action(parkBI, "pbi", desc="Hold this BI outside the ordered link until the host transaction resolves") {
+    assert(owned && isCxl(address));
+    home(address).BIWaiting := true;
+    stall_and_wait(backend_in, address);
+  }
+  action(takeBI, "tbi", desc="Retire exactly one BI at Home") {
+    assert(isCxl(address));
+    home(address).BIWaiting := false;
+    backend_in.dequeue(clockEdge());
+  }
+  action(wakeBI, "wbi", desc="Break a crossing writeback/SF dependency before waiting for Cmp") {
+    if (home(address).BIWaiting) { wakeUpAllBuffers(address); }
+  }
+  action(invalidateOwned, "ivd", desc="Recall clean readers and the dirty source in parallel") {
+    assert(owned && isCxl(address) && home(address).Holders.isElement(home(address).DirtyOwner));
+    APPEND_TRANSITION_COMMENT("owner=");
+    APPEND_TRANSITION_COMMENT(machineIDToNodeID(home(address).DirtyOwner));
+    enqueue(probe_out, ExProbeMsg, home_latency) {
+      out_msg.addr := address;
+      out_msg.Type := ExProbeType:RecallOwned;
+      out_msg.Requestor := machineID;
+      out_msg.Destination := home(address).Holders;
+      out_msg.MessageSize := MessageSizeType:Control;
+    }
+  }
+  action(parkOwner, "pown", desc="Keep the original DATA in the response stall map") {
+    assert(home(address).Holders.count() > 1);
+    stall_and_wait(response_in, address);
+  }
+  action(recallData, "bd", desc="Return the private owner's newest data") {
+    peek(response_in, ResponseMsg) {
+      enqueue(cxl_out, CXLMsg, backend_latency) {
+        out_msg.addr := address;
+        out_msg.Type := CXLType:BIRspData;
+        out_msg.DataBlk := in_msg.DataBlk;
+      }
+    }
+  }
+  action(recallVictim, "bv", desc="Return a potentially dirty LLC line") {
+    enqueue(cxl_out, CXLMsg, backend_latency) {
+      out_msg.addr := address;
+      out_msg.Type := CXLType:BIRspData;
+      out_msg.DataBlk := cache_entry.DataBlk;
+    }
+  }
+  action(recallClean, "bc", desc="All shared copies invalidated") {
+    enqueue(cxl_out, CXLMsg, backend_latency) {
+      out_msg.addr := address;
+      out_msg.Type := CXLType:BIRspI;
+    }
+  }
+  action(retryBI, "rt", desc="Let a crossing host transaction use the SF first") {
+    enqueue(cxl_out, CXLMsg, backend_latency) {
+      out_msg.addr := address;
+      out_msg.Type := CXLType:Retry;
+    }
+  }
+  action(miss, "ms", desc="Count missing victim data") { L2cache.profileDemandMiss(); }
+  action(pop, "q", desc="Consume private request") { request_in.dequeue(clockEdge()); }
+  action(popBackend, "c", desc="Consume only the selected return FIFO") {
+    if (directLocal(address)) { local_in.dequeue(clockEdge()); }
+    else { backend_in.dequeue(clockEdge()); }
+  }
+  action(popOwner, "po", desc="Memory already has the clean line") { response_in.dequeue(clockEdge()); }
+  action(installed, "a", desc="Consume grant acknowledgement") { unblock_in.dequeue(clockEdge()); }
+  action(waitReq, "z", desc="Serialize requests per line") { stall_and_wait(request_in, address); }
+  action(wake, "w", desc="Wake waiting requests") { wakeUpAllBuffers(address); }
 
-  transition(I, L1_GetM){
-    a_issueGetxToMemory;
-    uu_profileMiss;
-    jj_popRequestQueue;
-  }
+  transition({I,O,S,Owned,V,VS}, LostUpgrade) { rejectUpgrade; pop; }
+  transition(I, {GetS,GetX}, Fill) { remember; miss; readLine; pop; }
+  transition(Fill, Data, Grant) { grantFill; setOwner; popBackend; }
+  transition(Grant, Installed, O) { installed; wake; }
+  transition(GrantS, Installed, S) { installed; wake; }
+  transition(O, GetX, Grant) { remember; forward; setOwner; pop; }
+  transition(O, GetS, Downgrade) { remember; forward; pop; }
+  transition(Downgrade, OwnerData, ShareWB) { writeDowngrade; }
+  // Owner forwards data directly to the reader and sends a copy to the
+  // home. The memory write and the reader's unblock can finish in any order.
+  transition(Downgrade, CleanOwner, GrantS) { popOwner; addHolder; }
+  transition(ShareData, CleanOwner, S) { popOwner; addHolder; wake; }
+  transition(Downgrade, Installed, ShareData) { installed; }
+  // Direct data and the owner's control acknowledgement travel independently.
+  // Only the latter establishes whether memory is still authoritative.
+  transition(Downgrade, DirtyOwner, GrantOwned) { recordSource; }
+  transition(GrantOwned, Installed, Owned) { addHolder; installed; wake; }
+  transition(ShareData, DirtyOwner, Owned) { recordSource; addHolder; wake; }
+  // The SF stays A for dirty sharing. A clean downgrade needs only a
+  // permission notice; a crossing BI must let that message through.
+  transition(Downgrade, CleanRelease, ShareWB) { recordSource; notifyClean; wakeBI; }
+  transition(ShareData, CleanRelease, ShareCommit) { recordSource; notifyClean; wakeBI; }
+  transition(Downgrade, CleanAck, GrantS) { recordSource; addHolder; }
+  transition(ShareData, CleanAck, S) { recordSource; addHolder; wake; }
 
-  transition(I, L1_PutM, M){
-    qq_allocateL2CacheBlock;
-    mr_writeDataToCacheFromRequest;
-    sir_sendInvalidationToDir;
-    spa_sendPutAck;
-    jj_popRequestQueue;
-  }
+  // The owner may be the only remaining reader, but is still read-only.
+  // Forwarding a shared copy does not transfer dirty responsibility.
+  transition(Owned, ForwardShared, OwnedFwd) { remember; forwardShared; pop; }
+  transition(OwnedFwd, Installed, Owned) { addHolder; installed; wake; }
+  transition(Owned, PutShared) { dropHolder; putAck; pop; }
+  transition(Owned, PutLast, V) { installVictim; dropHolder; putAck; pop; }
+  transition(Owned, Decide, Deciding) { checkDuty; }
+  transition({Owned,Deciding,Fallback}, OwnerPut, OwnerWB) { releaseSharedOwner; dropHolder; putAck; pop; wakeBI; }
+  // An accepted handoff makes the delayed PUTX stale. If every candidate
+  // rejects, the old dirty PUTX still has its ordinary last-victim path.
+  // Rejections consume a holder, bounding attempts by the original readers.
+  transition({Owned,Deciding}, Migrate, Migrating) { offerDuty; waitReq; }
+  transition(Migrating, Adopted, Owned) { commitDuty; wake; }
+  transition(Migrating, RetryAdopt) { rejectDuty; offerDuty; }
+  transition(Migrating, RetryCold) { declineDuty; offerDuty; }
+  transition(Migrating, FallCold, Fallback) { declineDuty; wake; }
+  transition(Migrating, FallGone, Fallback) { rejectDuty; wake; }
+  transition(Migrating, KeepOwner, Owned) { rejectDuty; wake; }
+  transition(OwnerWB, Cmp, S) { popBackend; wake; }
 
-  transition(I, L1_PutE, E){
-    qq_allocateL2CacheBlock;
-    mr_writeDataToCacheFromRequest;
-    sir_sendInvalidationToDir;
-    spa_sendPutAck;
-    jj_popRequestQueue;
-  }
+  // A sharer can inherit responsibility in the grant without refetching.
+  // A writer without a copy gets the current bytes from the owner *after*
+  // all other readers have acknowledged. No speculative memory fill.
+  transition(Owned, LocalGetXAlone, Grant) { remember; grantUpgrade; setOwner; pop; }
+  transition(Owned, OwnedHasCopy, OwnedUpgrade) { remember; excludeWriter; invalidate; pop; }
+  transition(OwnedUpgrade, Ack) { dropResponder; }
+  transition(OwnedUpgrade, LocalLastUpgrade, Grant) { dropResponder; grantUpgrade; setOwner; }
+  transition(Owned, OwnedAlone, Grant) { remember; forward; setOwner; pop; }
+  transition(Owned, GetX, OwnedX) { remember; invalidateReaders; pop; }
+  transition(OwnedX, Ack) { dropResponder; }
+  transition(OwnedX, LastOwnedAck, Grant) { dropResponder; forward; setOwner; }
+  transition(ShareData, OwnerData, ShareCommit) { writeDowngrade; }
+  transition(ShareWB, Installed, ShareCommit) { installed; }
+  transition(ShareWB, Cmp, GrantS) { addHolder; popBackend; }
+  transition(ShareCommit, Cmp, S) { addHolder; popBackend; wake; }
+  // Hold all same-line requests (including donor PUTX) until the reader
+  // confirms installation. No data is allocated at the home.
+  transition(S, ForwardShared, SharedFwd) { remember; forwardShared; pop; }
+  transition(SharedFwd, Installed, S) { addHolder; installed; wake; }
+  // No host memory request accompanies this copy. A Retry would leave
+  // the SF waiting for a request that never arrives. Consume the BI,
+  // then include the new reader in the very first invalidation multicast.
+  // Do not release queued PUTs or upgrades until the last recall ack.
+  transition(SharedFwd, BI, SharedFwdBI) { takeBI; }
+  transition(SharedFwdBI, Installed, RecallS) { addHolder; installed; invalidate; }
+  transition(S, GetS, SharedFill) { remember; readLine; pop; }
+  transition(SharedFill, Data, GrantS) { grantFill; addHolder; popBackend; }
+  transition(S, GetXAlone, Acquire) { remember; excludeWriter; promote; pop; }
+  transition(S, LocalGetXAlone, Grant) { remember; grantUpgrade; setOwner; pop; }
+  transition(Upgrade, LocalLastUpgrade, Grant) { dropResponder; grantUpgrade; setOwner; }
+  transition(Upgrade, LastUpgrade, Acquire) { dropResponder; promote; }
+  transition(Acquire, Cmp, Grant) { grantUpgrade; setOwner; popBackend; }
+  transition(S, GetX, Upgrade) { remember; excludeWriter; invalidate; pop; }
+  transition({Upgrade,RecallS}, Ack) { dropResponder; }
+  transition(Upgrade, LastAck, Fill) { dropResponder; readLine; }
 
-  transition(I, L1_PutS, S){
-    qq_allocateL2CacheBlock;
-    mr_writeDataToCacheFromRequest;
-    smd_sendMinusToDir;
-    spa_sendPutAck;
-    jj_popRequestQueue;
-  }
+  transition(S, PutShared) { dropHolder; putAck; pop; }
+  transition(S, PutLast, VS) { installVictim; dropHolder; putAck; pop; }
+  transition(O, PutLast, V) { installVictim; dropHolder; putAck; pop; }
+  transition({I,O,S,Owned,V,VS}, PutStale) { traceStale; putAck; pop; }
+  transition({V,VS}, Evict, Retire) { releaseVictim; removeVictim; }
+  transition({V,VS}, CleanEvict, I) { removeVictim; }
+  transition(VS, LocalHit, Grant) { remember; grantVictim; removeVictim; setOwner; pop; }
+  transition(Retire, Cmp, I) { popBackend; wake; }
+  transition(V, {GetS,GetX}, Grant) { remember; grantVictim; removeVictim; setOwner; pop; }
+  transition(VS, {GetS,GetX}, Promote) { remember; promote; pop; }
+  transition(Promote, Cmp, Grant) { grantVictim; removeVictim; setOwner; popBackend; }
 
-  // transitions from S
-  transition({S, E}, L1_GetS, I) {
-    dd_sendExclusiveDataToRequestor;
-    sfce_eentry;
-    uu_profileHit;
-    rr_deallocateL2CacheBlock;
-    jj_popRequestQueue;
+  // Host-only transitions have no pending SF request. Retry would
+  // leave the device waiting for a host operation which never comes.
+  transition({Downgrade,ShareData,GrantOwned,OwnedFwd,OwnedUpgrade,OwnedX,Deciding,Migrating,Fallback}, HoldBI) { parkBI; }
+  transition({O,S,Owned}, HoldCPU) { waitReq; }
+  transition(Owned, BI, RecallOwned) { invalidateOwned; takeBI; }
+  transition(RecallOwned, ParkData, RecallPark) { parkOwner; }
+  transition({RecallOwned,RecallPark}, Ack) { dropResponder; }
+  transition(RecallPark, TailAck, RecallOwned) { dropResponder; wake; }
+  transition(RecallOwned, OwnerData, I) { recallData; dropResponder; wake; }
+  transition(I, BI) { recallClean; takeBI; }
+  transition(V, BI, I) { recallVictim; removeVictim; takeBI; }
+  transition(VS, BI, I) { recallClean; removeVictim; takeBI; }
+  transition(O, BI, RecallO) { invalidate; takeBI; }
+  transition(S, BI, RecallS) { invalidate; takeBI; }
+  // The grant already records the new holder. Only the private UNBLOCK
+  // is outstanding. Consume BI now and do not wake queued requests until
+  // the recall completes, even if another request is ready at Installed.
+  transition(Grant, BI, GrantBI) { takeBI; }
+  transition(GrantS, BI, GrantSBI) { takeBI; }
+  transition(GrantBI, Installed, RecallO) { installed; invalidate; }
+  transition(GrantSBI, Installed, RecallS) { installed; invalidate; }
+  transition(RecallO, OwnerData, I) { recallData; dropResponder; wake; }
+  transition(RecallS, LastAck, I) { dropResponder; recallClean; wake; }
+  // Each of these CXL transients has issued or must still issue one
+  // request to the SF. Deferring BI until it completes would deadlock.
+  transition({Fill,SharedFill,Promote,Retire,Downgrade,ShareWB,ShareData,ShareCommit,Acquire,Upgrade,OwnerWB}, BI) {
+    retryBI; takeBI;
   }
-
-  transition({S, E}, L1_GetM, I) {
-    dd_sendExclusiveDataToRequestor;
-    sfce_mentry;
-    uu_profileHit;
-    rr_deallocateL2CacheBlock;
-    jj_popRequestQueue;
-  }
-
-  transition({S, E}, L2_Replacement, I) {
-    rr_deallocateL2CacheBlock;
-  }
-
-  transition(M, L1_GetM, I) {
-    dm_sendModifiedDataToRequestor;
-    sfce_mentry;
-    uu_profileHit;
-    rr_deallocateL2CacheBlock;
-    jj_popRequestQueue;
-  }
-
-  transition(M, L1_GetS, I) {
-    dm_sendModifiedDataToRequestor;
-    sfce_mentry;
-    uu_profileHit;
-    rr_deallocateL2CacheBlock;
-    jj_popRequestQueue;
-  }
-
-  transition(M, L2_Replacement, MIA) {
-    i_allocateTBE;
-    c_modifiedReplacement;
-  }
-
-  transition(MIA, Put_Ack, I) {
-    s_deallocateTBE;
-    rr_deallocateL2CacheBlock;
-    o_popIncomingResponseQueue;
-    kd_wakeUpDependents;
-  }
-  
-  // Stall
-  transition(MIA, {L1_GetS, L1_GetM, L1_PutM, L1_PutE, L1_PutS}){
-    zz_stallAndWaitL1RequestQueue;
-  }
+  transition(Promote, Evict) { waitReq; }
+  transition({Fill,SharedFill,SharedFwd,SharedFwdBI,Promote,Retire,Grant,GrantS,GrantBI,GrantSBI,Downgrade,ShareWB,ShareData,ShareCommit,Acquire,Upgrade,RecallO,RecallS,RecallOwned,RecallPark,GrantOwned,OwnedFwd,OwnerWB,OwnedX,OwnedUpgrade,Migrating,Deciding,Fallback},
+             {GetS,GetX,PutLast,PutShared,PutStale}) { waitReq; }
 }

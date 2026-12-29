@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>共享读的缓存间传输 · MESI 三方对照</title>
+<style>
+* { box-sizing: border-box }
+:root {
+  --ink: #182f42;
+  --muted: #53687a;
+  --line: #d8e1e8;
+  --native: #485e80;
+  --ex: #785289;
+  --c2c: #006b61;
+  --tint: #eaf6f2;
+}
+body {
+  margin: 0;
+  font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: var(--ink);
+  background: #f4f7f9;
+  font-variant-numeric: tabular-nums;
+}
+main { max-width: 1220px; margin: auto; padding: 32px 24px }
+header { border-top: 4px solid var(--c2c); padding-top: 14px }
+.kicker { color: var(--c2c); font-weight: 650; font-size: 13px; letter-spacing: .04em }
+h1, h2, h3 { line-height: 1.35; margin: 0 }
+h1 { font-size: clamp(24px, 4vw, 34px); margin: 6px 0; letter-spacing: -.02em }
+h2 { font-size: 19px }
+h3 { font-size: 16px }
+p { margin: 6px 0; color: var(--muted) }
+.row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 24px; margin-top: 14px; font-size: 14px }
+.legend span::before { content: ""; display: inline-block; width: 9px; height: 9px; background: currentColor; border-radius: 50%; margin-right: 6px }
+.native { color: var(--native) }
+.ex { color: var(--ex) }
+.c2c { color: var(--c2c) }
+.controls { display: flex; background: #edf2f5; border-radius: 8px; gap: 2px; padding: 3px }
+button, select { font: inherit; font-size: 14px; background: transparent; color: var(--ink); border-radius: 6px; border: 0; cursor: pointer; padding: 5px 10px }
+button:hover { background: #dce7ee }
+button[aria-pressed=true] { color: white; background: var(--ink) }
+select { max-width: 100%; border: 1px solid #bac9d1; margin-left: 6px }
+section { margin: 16px 0; padding: 20px 22px; background: white; border: 1px solid var(--line); border-radius: 12px }
+label, footer, .note { font-size: 13px; color: var(--muted) }
+.note { margin: 10px 0 0 }
+footer strong { color: var(--ink) }
+.scroll { overflow-x: auto }
+table { width: 100%; white-space: nowrap; border-collapse: collapse; margin-top: 12px; font-size: 14px; text-align: right }
+th, td { padding: 7px 9px; border-bottom: 1px solid var(--line) }
+th { font-weight: 600 }
+th:first-child, .left { text-align: left }
+thead { color: var(--muted); font-size: 13px }
+thead th { background: #f4f7f9 }
+td.c2c, .focus { font-weight: 650 }
+.focus { background: var(--tint) }
+tbody tr:hover { background: #f6f9fb }
+.minor { color: var(--muted); font-size: 13px }
+.summary tbody tr:nth-child(odd) :is(td, th):not([rowspan]) { border-bottom-style: dashed }
+.checksum { font: 12px/1.5 ui-monospace, monospace }
+.warning { background: #fff2dc; color: #903a15; padding: 7px }
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px 32px; margin-top: 20px }
+.grid :is(td, th) { padding-inline: 6px }
+.grid td { position: relative; padding-bottom: 10px }
+.grid td[data-bar]::after {
+  content: "";
+  position: absolute;
+  bottom: 2px;
+  left: 6px;
+  width: calc((100% - 12px) * var(--fraction));
+  border-bottom: 4px solid currentColor;
+}
+.selected { background: var(--tint) }
+@media screen { .filtered { display: none } }
+@media (max-width: 1040px) {
+  main { padding: 20px 12px }
+  section { padding: 16px 12px }
+  .grid { grid-template-columns: minmax(0, 1fr) }
+  th, td { padding-inline: 6px }
+  .summary th[scope=rowgroup], #paths th[scope=row] { position: sticky; left: 0; background: white }
+}
+@media (max-width: 560px) {
+  .grid table, .grid thead { font-size: 12px }
+  .grid :is(td, th) { padding-inline: 3px }
+  select { display: block; margin: 4px 0 0 }
+  button { padding: 6px 8px }
+}
+@media print {
+  @page { size: A4 portrait; margin: 11mm }
+  body { background: white; font-size: 9pt }
+  main, section { padding: 0 }
+  header { padding-top: 6px }
+  h1 { font-size: 18pt }
+  h2 { font-size: 13pt }
+  h3 { font-size: 11pt }
+  .controls, label { display: none }
+  .legend { margin-top: 5px }
+  section { border: 0; margin: 12px 0 }
+  table { margin-top: 6px }
+  table, thead, .minor, .checksum { font-size: 8pt }
+  th, td { padding: 3px 2px }
+  .legend, .note, footer, .kicker { font-size: 9pt }
+  tr, article, footer { break-inside: avoid }
+  .scroll { overflow: visible }
+  #shared { break-before: page }
+  .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 18px; margin-top: 10px }
+  .grid :is(th, td) { padding-inline: 2px }
+  .selected { background: none }
+}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="kicker">gem5 v23.1　/　RiscvO3CPU　/　普通内存</div>
+    <h1>共享读的缓存间传输</h1>
+    <p>在共享状态收到 GetS 时，优化版从其他核心的私有缓存或在途淘汰缓冲取数。两版 Ex 都保留排他式 LLC 和全映射目录。</p>
+    <div class="legend">
+      <span class="native"><strong>原生</strong>　MESI_Three_Level</span>
+      <span class="ex"><strong>Ex</strong>　MESI_Ex 优化前</span>
+      <span class="c2c"><strong>C2C</strong>　MESI_Ex 启用缓存间传输</span>
+    </div>
+  </header>
+  <noscript>请启用 JavaScript 查看本地数据。</noscript>
+  <p role="alert" id="alert" hidden></p>
+  <section>
+    <div class="row">
+      <h2>并行区间耗时与核心侧一致性消息</h2>
+      <div class="controls" id="cores" role="group" aria-label="核心数"></div>
+    </div>
+    <div class="scroll">
+      <table class="summary" aria-label="模拟时间与核心侧消息数三方对照">
+        <thead>
+          <tr>
+            <th>负载</th><th>核数</th><th class="left">指标</th>
+            <th class="native">原生</th><th class="ex">Ex</th><th class="c2c">C2C</th>
+            <th>Ex 较原生</th><th>C2C 较原生</th><th class="focus">C2C 较 Ex</th>
+          </tr>
+        </thead>
+        <tbody id="summary"></tbody>
+      </table>
+    </div>
+    <p class="note">变化率 =（对比值 − 基准值）÷ 基准值。负值表示减少，基准为零时显示“—”。最后一列衡量开启缓存间传输后的变化。</p>
+  </section>
+  <section id="shared">
+    <h2>共享读路径与计算结果</h2>
+    <div class="scroll">
+      <table aria-label="两版 Ex 的共享读处理次数和三方校验和">
+        <thead>
+          <tr>
+            <th>负载</th><th>核数</th><th class="ex">Ex 读内存</th>
+            <th class="c2c">C2C 读内存</th><th class="c2c">C2C 供数</th>
+            <th class="c2c">其中 TBE 供数</th><th>三方结果校验和</th>
+          </tr>
+        </thead>
+        <tbody id="paths"></tbody>
+      </table>
+    </div>
+    <p class="note">次数仅统计 S + GetS。读内存列记录两版 Ex 向内存发起的请求。C2C 供数次数包含由等待 PUTX 应答的在途淘汰缓冲（TBE）供数的次数。三方校验和相同时只列一次。</p>
+  </section>
+  <section>
+    <div class="row">
+      <h2 id="title" aria-live="polite"></h2>
+      <label>查看指标<select id="metric"></select></label>
+    </div>
+    <p class="note" id="detail"></p>
+    <div class="grid" id="charts"></div>
+    <p class="note">各负载分别从零起算，三套配置共用该负载的最大值作为刻度。最后两列给出 C2C 相对原生和 Ex 的变化。Ex 专属指标在原生列以 0 占位，C2C 专属指标在两套基线中同样以 0 占位。</p>
+  </section>
+  <footer>
+    <p><strong>配置</strong>　1 GHz，私有 L0I 和 L0D 各 4 KiB，私有 L1 为 8 KiB，单个共享 L2 为 32 KiB。64 B 缓存行，DDR3-1600，64 MiB 地址范围，关闭 CXL。</p>
+    <p><strong>口径</strong>　仅计 workbegin 至 workend。消息按接收端消费计数，多播按副本计，排除 LLC 与内存目录之间的通信。核间直供经过两个私有端口，L1 收发字节分列。</p>
+    <p><strong>比较范围</strong>　原生 L2 经过片上网络访问内存目录，两版 Ex 均使用直连队列。后端路径也会影响总耗时，原生与 Ex 的差异无法单独归因于排他策略。</p>
+  </footer>
+</main>
+<script type="application/json" id="data">__ROWS__</script>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+const rows = JSON.parse(byId("data").textContent);
+const variants = ["MESI_Three_Level", "MESI_Ex", "MESI_Ex_C2C"];
+const labels = ["原生", "Ex", "C2C"];
+const colors = ["native", "ex", "c2c"];
+const workloads = {blackscholes: "Black-Scholes", lu: "稠密 LU", radix: "基数排序", jacobi: "二维 Jacobi"};
+const counts = [1, 2, 4, 8];
+const metrics = {
+  dram_bytes: ["DRAM 读写总量（B）", "内存接口发生的读写字节总数，计时结束时不强制回写。"],
+  dram_read_bytes: ["DRAM 读取量（B）", "内存接口的读取字节数。"],
+  dram_write_bytes: ["DRAM 写入量（B）", "内存接口的写入字节数。"],
+  ex_shared_gets_to_memory: ["共享读访问内存（次）", "两版 Ex 处理 S + GetS 时向内存请求数据的次数。原生列的 0 仅表示不适用。"],
+  c2c_hits: ["共享副本供数（次）", "供数方消费 ReadShared 探测并发出数据的次数。计时边界不排空在途请求。"],
+  c2c_installed: ["共享读安装确认（次）", "Home 收到新读者 UNBLOCK 的次数。"],
+  c2c_upgrade_hits: ["正在升级的共享者供数（次）", "供数方等待写权限时送出共享副本，已计入共享副本供数。"],
+  c2c_tbe_hits: ["在途淘汰缓冲供数（次）", "由等待 PUTX 应答的 TBE 提供共享行的次数，已计入共享副本供数次数。"],
+  messages: ["核心侧一致性消息（条）", "包括私有 L1 和 LLC 实际接收的核心侧消息。"],
+  inv: ["失效请求（条）", "私有 L1 消费的失效请求，包含 LLC 替换触发的失效。"],
+  inv_already_i: ["接收时已失效的请求（条）", "接收失效请求时，私有缓存已处于 I 状态。"],
+  llc_replacements_sending_inv: ["触发失效的 LLC 替换（次）", "一次替换可能触发多个失效请求。"],
+  fwd_gets: ["持有者降级 GETS（条）", "向独占持有者转发的读请求。共享者间的转发单独计入共享副本供数。"],
+  fwd_getx: ["转发 GETX（条）", "向缓存行持有者转发的独占请求。"],
+  l1_in_bytes: ["L1 接收量（B）", "所有私有 L1 接收端口的字节数之和。"],
+  l1_out_bytes: ["L1 发送量（B）", "所有私有 L1 发送端口的字节数之和。"],
+  l1_put_data: ["L1 整行回收包（个）", "请求通道中携带整行数据的 PUTX 包。"],
+  llc_unblocks: ["解除阻塞消息（条）", "LLC 收到的 UNBLOCK 和 EXCLUSIVE_UNBLOCK。"],
+  us: ["模拟耗时（µs）", "并行区间的模拟时间，含线程同步和等待。", 3],
+  mean_ipc: ["每核平均 IPC", "各核提交的指令数之和除以核数和区间周期数，包含自旋等待。", 4]
+};
+const selector = byId("metric");
+const groups = [];
+let selected = 8;
+
+function add(parent, tag, text, css = "") {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  node.className = css;
+  parent.append(node);
+  return node;
+}
+function warn(text) {
+  const alert = byId("alert");
+  alert.hidden = false;
+  alert.className = "warning";
+  alert.textContent = text;
+}
+function format(value, key) {
+  const digits = metrics[key][2] || 0;
+  return value.toLocaleString("en-US", {minimumFractionDigits: digits, maximumFractionDigits: digits});
+}
+function change(base, value) {
+  if (base === 0) return "—";
+  const delta = (value - base) * 100 / base;
+  if (delta === 0) return "0.00%";
+  if (Math.abs(delta) < .01) return delta > 0 ? "↑ <0.01%" : "↓ <0.01%";
+  return (delta > 0 ? "+" : "−") + Math.abs(delta).toFixed(2) + "%";
+}
+function load() {
+  for (const [workload, name] of Object.entries(workloads)) {
+    for (const core of counts) {
+      const trio = variants.map((protocol, i) => {
+        const found = rows.filter(r => r.protocol === protocol && r.workload === workload && Number(r.cores) === core);
+        if (found.length !== 1) throw Error(name + " " + core + " 核的 " + protocol + " 记录缺失或重复");
+        const row = found[0];
+        if (row.checksum == null || (typeof row.checksum === "number" && !Number.isSafeInteger(row.checksum))) {
+          throw Error("请以字符串保存完整的结果校验和");
+        }
+        for (const key of Object.keys(metrics)) {
+          if (i < 2 && key.startsWith("c2c_")) row[key] = 0;
+          if (i === 0 && key === "ex_shared_gets_to_memory") row[key] = 0;
+          if (row[key] == null || row[key] === "" || !Number.isFinite(Number(row[key]))) {
+            throw Error(name + " " + core + " 核的 " + protocol + " 缺少有效指标 " + key);
+          }
+          row[key] = Number(row[key]);
+        }
+        return row;
+      });
+      groups.push({name, core, trio});
+    }
+  }
+  if (rows.length !== groups.length * variants.length) throw Error("存在未识别的实验记录");
+}
+function summary({name, core, trio}) {
+  for (const key of ["us", "messages"]) {
+    const tr = byId("summary").insertRow();
+    tr.dataset.cores = core;
+    if (key === "us") {
+      const title = add(tr, "th", name);
+      title.scope = "rowgroup";
+      title.rowSpan = 2;
+      add(tr, "td", core).rowSpan = 2;
+    }
+    add(tr, "td", key === "us" ? "耗时（µs）" : "消息（条）", "left minor");
+    trio.forEach((r, i) => add(tr, "td", format(r[key], key), colors[i]));
+    const [native, ex, c2c] = trio.map(r => r[key]);
+    add(tr, "td", change(native, ex));
+    add(tr, "td", change(native, c2c));
+    add(tr, "td", change(ex, c2c), "focus");
+  }
+  const tr = byId("paths").insertRow();
+  tr.dataset.cores = core;
+  add(tr, "th", name).scope = "row";
+  add(tr, "td", core);
+  const memory = "ex_shared_gets_to_memory";
+  add(tr, "td", format(trio[1][memory], memory), "ex");
+  for (const key of [memory, "c2c_hits", "c2c_tbe_hits"]) add(tr, "td", format(trio[2][key], key), "c2c");
+  const checksums = trio.map(r => String(r.checksum));
+  if (new Set(checksums).size === 1) {
+    add(tr, "td", checksums[0], "checksum");
+  } else {
+    warn("发现校验和不一致，请核对共享读路径表中标出的结果。");
+    const cell = add(tr, "td", "", "checksum warning");
+    checksums.forEach((value, i) => add(cell, "div", labels[i] + " " + value));
+  }
+}
+function draw() {
+  const key = selector.value;
+  byId("title").textContent = "各核数对照 · " + metrics[key][0];
+  byId("detail").textContent = metrics[key][1];
+  const charts = byId("charts");
+  charts.replaceChildren();
+  for (const name of Object.values(workloads)) {
+    const article = add(charts, "article", "", "scroll");
+    add(article, "h3", name);
+    const table = add(article, "table", "");
+    table.setAttribute("aria-label", name + " " + metrics[key][0]);
+    const header = table.createTHead().insertRow();
+    add(header, "th", "核数");
+    labels.forEach((label, i) => add(header, "th", label, colors[i]));
+    add(header, "th", "较原生");
+    add(header, "th", "较 Ex");
+    const data = groups.filter(g => g.name === name);
+    const max = Math.max(...data.flatMap(g => g.trio.map(r => r[key])));
+    const body = table.createTBody();
+    for (const {core, trio} of data) {
+      const tr = body.insertRow();
+      if (selected === core) tr.className = "selected";
+      add(tr, "th", core).scope = "row";
+      trio.forEach((r, i) => {
+        const cell = add(tr, "td", format(r[key], key), colors[i]);
+        cell.dataset.bar = "";
+        cell.style.setProperty("--fraction", max > 0 ? r[key] / max : 0);
+      });
+      add(tr, "td", change(trio[0][key], trio[2][key]));
+      add(tr, "td", change(trio[1][key], trio[2][key]));
+    }
+  }
+}
+function selectCores(core) {
+  selected = core;
+  for (const button of byId("cores").children) {
+    button.setAttribute("aria-pressed", Number(button.dataset.cores) === core);
+  }
+  for (const id of ["summary", "paths"]) {
+    for (const row of byId(id).rows) {
+      row.className = core && Number(row.dataset.cores) !== core ? "filtered" : "";
+    }
+  }
+  draw();
+}
+try {
+  load();
+  groups.forEach(summary);
+  for (const [key, [label]] of Object.entries(metrics)) add(selector, "option", label).value = key;
+  selector.value = "dram_bytes";
+  selector.addEventListener("change", draw);
+  for (const n of [...counts, 0]) {
+    const button = add(byId("cores"), "button", n ? n + " 核" : "全部");
+    button.dataset.cores = n;
+    button.addEventListener("click", () => selectCores(n));
+  }
+  selectCores(selected);
+} catch (error) {
+  warn("无法展示对照数据。" + error.message);
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,22 @@
+{
+  "batch_size": 8,
+  "capacity_mib": 32,
+  "dma_credits": 64,
+  "dma_depth": 8,
+  "dma_timeout_ns": 10000,
+  "ingress_depth": 8,
+  "issue_gap_ns": 64,
+  "link_latency_ns": 53,
+  "link_service_ns": 4,
+  "max_outstanding": 128,
+  "policy": "batch",
+  "read_bandwidth_gbs": 16,
+  "read_delay_ns": 0,
+  "read_queue_depth": 32,
+  "schema_version": 1,
+  "turnaround_ns": 2,
+  "window_offset_mib": 0,
+  "write_bandwidth_gbs": 12,
+  "write_delay_ns": 0,
+  "write_queue_depth": 32
+}

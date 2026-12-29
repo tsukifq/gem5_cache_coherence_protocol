@@ -1,0 +1,46 @@
+--- a/src/mem/ruby/protocol/RubySlicc_Types.sm
++++ b/src/mem/ruby/protocol/RubySlicc_Types.sm
+@@ -207,6 +207,7 @@
+ structure (CacheMemory, external = "yes") {
+   bool cacheAvail(Addr);
+   Addr cacheProbe(Addr);
++  bool nextLRUVictim(Addr);
+   AbstractCacheEntry getNullEntry();
+   AbstractCacheEntry allocate(Addr, AbstractCacheEntry);
+   AbstractCacheEntry allocate(Addr, AbstractCacheEntry, bool);
+--- a/src/mem/ruby/structures/CacheMemory.hh
++++ b/src/mem/ruby/structures/CacheMemory.hh
+@@ -113,6 +113,7 @@
+ 
+     // Returns with the physical address of the conflicting cache line
+     Addr cacheProbe(Addr address) const;
++    bool nextLRUVictim(Addr address) const;
+ 
+     // looks an address up in the cache
+     AbstractCacheEntry* lookup(Addr address);
+--- a/src/mem/ruby/structures/CacheMemory.cc
++++ b/src/mem/ruby/structures/CacheMemory.cc
+@@ -359,6 +359,23 @@
+                         getVictim(candidates)->getWay()]->m_Address;
+ }
+ 
++// LRU::getVictim is read-only. Do not touch the replacement data when
++// testing an existing tag. A free way would be consumed before any victim.
++bool
++CacheMemory::nextLRUVictim(Addr address) const
++{
++    assert(lookup(address));
++    const auto &set = m_cache[addressToCacheSet(address)];
++    std::vector<ReplaceableEntry*> candidates;
++    for (auto *entry : set) {
++        if (!entry || entry->m_Permission == AccessPermission_NotPresent)
++            return false;
++        candidates.push_back(entry);
++    }
++    auto *victim = m_replacementPolicy_ptr->getVictim(candidates);
++    return set[victim->getWay()]->m_Address == address;
++}
++
+ // looks an address up in the cache
+ AbstractCacheEntry*
+ CacheMemory::lookup(Addr address)

@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MESI_Ex · 内存放置与 BI 干扰</title>
+<style>
+:root{font:15px/1.6 system-ui,"PingFang SC",sans-serif;color:#162e40;background:#f5f7f9;--line:#d8e0e7;--blue:#17678d;--teal:#00796f;--orange:#b75a1d}
+*{box-sizing:border-box}
+main{max-width:1160px;margin:auto;padding:36px 28px}
+header,nav,.row,.cap,.toolbar{display:flex;align-items:center;gap:10px}
+header,.cap,.toolbar{justify-content:space-between;flex-wrap:wrap}
+h1{font-size:clamp(24px,3vw,36px);margin:4px 0 6px;letter-spacing:-.03em}
+h2{font-size:19px;margin:0}
+p{margin:8px 0;color:#465f70}
+small,.cap span{font-size:13px;color:#556c7b}
+small{letter-spacing:.05em}
+a{color:var(--blue);text-underline-offset:4px}
+nav{margin:22px 0 12px;gap:5px;flex-wrap:wrap}
+button,select{font:inherit;color:inherit;padding:8px 14px;border:1px solid var(--line);background:white;border-radius:7px;cursor:pointer}
+button[aria-pressed=true]{background:#173e55;border-color:#173e55;color:white}
+button:hover{border-color:#173e55}
+.panel,article{border:1px solid var(--line);background:white;border-radius:12px;padding:20px}
+.toolbar{margin:20px 0 10px}
+#grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:18px}
+.row{font-size:14px;font-variant-numeric:tabular-nums;gap:9px;margin-top:15px}
+.name{width:5.5em;flex:none}
+.track{background:#edf2f5;flex:1;border-radius:3px;overflow:hidden}
+.bar{height:13px;background:var(--blue)}
+.r1{background:var(--teal)}
+.r2{background:var(--orange)}
+.val{min-width:6em;text-align:right;font-weight:650}
+.diff{width:5.2em;text-align:right;color:#526675;font-size:13px}
+.insight{padding:14px 18px;border-left:3px solid var(--teal);background:#e7f2f0;margin:0;color:#204348}
+.table{overflow:auto}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;font-size:13px;margin-top:12px}
+th,td{padding:8px 10px;text-align:right;white-space:nowrap;border-bottom:1px solid #e6ecef}
+th{color:#506573;background:#f3f6f8}
+td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){text-align:left}
+tr.group td{border-top:2px solid #cfdce4}
+tr:hover td{background:#f3f8fb}
+dt{font-weight:650}
+dd{margin:3px 0 10px;color:#455c6f}
+details{margin-top:18px}
+summary{cursor:pointer;font-weight:650}
+@media(max-width:800px){main{padding:18px 12px}#grid{grid-template-columns:1fr}article,.panel{padding:14px}.row{font-size:12px;gap:6px}.diff{font-size:12px}.name{width:5em}select{max-width:100%}}
+</style>
+<main>
+<header><div><small>GEM5 V23.1　/　MESI_EX　/　4 × RISCV O3</small>
+<h1>内存放置与 BI 干扰</h1></div><div><a href="o3-tier.csv" download>下载逐组 CSV</a>　<a href="o3-tier.md">实验说明</a></div></header>
+<p>1 GHz · 每核 4 KiB L0I / 4 KiB L0D / 8 KiB L1 · 共享 32 KiB 排他 LLC · 64 MiB 本地 DRAM + 64 MiB CXL.mem</p>
+<nav aria-label="实验组">
+<button id="tab0" aria-pressed="true">工作集放置</button>
+<button id="tab1" aria-pressed="false">本地访存与 BI</button>
+<button id="tab2" aria-pressed="false">预热后的放置对比</button>
+</nav>
+<p class="insight" id="scope"></p>
+<div class="toolbar"><select id="metric" aria-label="对比指标"></select><small id="unit"></small></div>
+<section id="grid" aria-live="polite"></section>
+<div class="panel">
+<h2 id="caption">计算阶段统计</h2>
+<div class="table"><table id="table"></table></div>
+<p id="note"></p>
+</div>
+<details open class="panel">
+<summary>如何读这些数字</summary>
+<dl>
+<dt>计时与校验</dt><dd>用 workbegin 和 workend 两次累计统计的差值计量并行阶段，包含线程间同步。初始化、验证和末尾确认排空均不计时。各组使用相同的 CPU、缓存、内存和链路参数，程序核对结果并与历史校验和比较。每核 IPC 包含自旋等待。</dd>
+<dt>流量</dt><dd>片上消息按私有 L1 和 Home 实际接收数统计，含 C2C 与失效。CXL 消息按双向链路实际消费数求和，包含 BI 和应答。两者都按消息数计，不能直接换算成物理链路带宽。后端请求包括写回及非工作数组流量。</dd>
+<dt>短时干扰</dt><dd>突发窗口选取计算开始后 2,500 周期内发出的工作数组加载，跟踪到 Ruby 完成。包含缓存命中、合并和推测请求。设备写入独立的 CXL 行，BI 组会回收主机脏副本并释放缓存空间。等量 DMA 对照也会使用网络和内存控制器。</dd>
+<dt>范围</dt><dd>每组为一次确定性仿真。反馈反映给定时序和缓存初态，不能外推到持续干扰、同址数据竞争或未经标定的真实硬件。</dd>
+</dl>
+</details>
+</main>
+<script type="application/json" id="dataset">__TIER_ROWS__</script>
+<script>
+const el=id=>document.getElementById(id), data=JSON.parse(el("dataset").textContent);
+const cases=[["blackscholes","Black-Scholes","128 份期权 × 100 轮"],["lu","LU","64 × 64 矩阵"],["radix","Radix","8,192 个 32 位键"],["jacobi","Jacobi","96 × 96 网格 · 6 步"]];
+const labels=[["本地","各半","全 CXL"],["空闲","DMA","DMA + BI"],["本地","各半","全 CXL"]];
+const scopes=[
+ "主实验 · 不预热设备缓冲区。只移动工作数组，混合组按字节均分。代码、栈和同步变量留在本地。变化量以全本地为基准。",
+ "干扰实验 · 工作数组全部在本地。三组都先写入 256 条 CXL 行。设备空闲、写 256 条冷行、写 256 条脏行。变化量以空闲为基准，明细另列 BI 相对等量 DMA 的差异。",
+ "敏感性实验 · 设备空闲，三种放置都在计时前写入相同的 16 KiB CXL 缓冲区。随后可能产生写回。变化量以相同预热下的全本地为基准。"
+];
+const common=[
+ ["cycles","计算时间","μs",3,r=>r.cycles/1000],
+ ["ipc","平均每核 IPC","指令 / 周期",3],
+ ["messages","片上一致性消息","条",0],
+ ["inv","私有缓存失效探测","条",0],
+ ["c2c","共享读 C2C 转发","次",0],
+ ["link","双向 CXL 消息","条",0,r=>r.host_to_sf+r.sf_to_host],
+ ["local_requests","本地内存请求","笔",0],
+ ["cxl_requests","CXL 内存请求","笔",0],
+ ["lat","数组加载平均延迟","周期",3,r=>(r.local_load_n*r.local_load_avg+r.cxl_load_n*r.cxl_load_avg)/(r.local_load_n+r.cxl_load_n)]
+];
+const burst=[
+ ["local_burst_load_avg","前 2,500 周期的本地加载均值","周期",3],
+ ["local_burst_load_p95","前 2,500 周期的本地加载 P95","周期",0],
+ ["local_burst_load_n","前 2,500 周期发出的本地加载","笔",0],
+ ["all_cores_32_loads_cycles","全部核心各完成 32 笔数组加载的时间","周期",0],
+ ["local_backend_burst_avg","前 2,500 周期的本地后端均值","周期",3],
+ ["local_early_load_avg","前 8,000 周期的本地加载均值","周期",3],
+ ["bi","成功 BI","次",0]
+];
+const fmt=(x,d=0)=>Number(x).toLocaleString("en-US",{minimumFractionDigits:d,maximumFractionDigits:d});
+const ratio=(x,b)=>b?((x>b?"+":"")+(100*(x/b-1)).toFixed(2)+"%"):"—";
+let tab=0, metrics=[];
+const metric=el("metric");
+function draw(){
+ const [key,title,unit,digits,get=r=>r[key]]=metrics.find(m=>m[0]===metric.value);
+ el("unit").textContent=unit+"　·　各图从零开始，按组内最大值缩放";
+ let grid="", table="<thead><tr><th>程序</th><th>条件</th><th>时间 μs</th><th>每核 IPC</th><th>片上消息</th><th>C2C</th><th>CXL 消息</th>";
+ table+=tab===1?"<th>BI</th><th>短窗加载数</th><th>均值 / P95 周期</th><th>时间较 DMA</th>":"<th>本地请求</th><th>CXL 请求</th><th>数组访问 CXL 占比</th>";
+ table+="</tr></thead><tbody>";
+ for(const [keyName,name,size] of cases){
+   const rows=(tab===1?["idle","dma","bi"]:["local","split","cxl"]).map(k=>data.find(r=>r.workload===keyName && (tab===1?r.placement==="local"&&r.traffic===k:r.placement===k&&r.traffic===(tab===0?"clean":"idle"))));
+   const vals=rows.map(get), max=Math.max(...vals,1e-12);
+   grid+='<article><div class="cap"><h2>'+name+'</h2><span>'+size+'</span></div>';
+   rows.forEach((r,i)=>{
+      grid+='<div class="row"><span class="name">'+labels[tab][i]+'</span><div class="track"><div class="bar r'+i+'" style="width:'+100*vals[i]/max+'%"></div></div><span class="val">'+fmt(vals[i],digits)+'</span><span class="diff">'+(i?ratio(vals[i],vals[0]):"基准")+'</span></div>';
+      const rest=tab===1?[fmt(r.bi),fmt(r.local_burst_load_n),fmt(r.local_burst_load_avg,2)+" / "+r.local_burst_load_p95,i===2?ratio(r.cycles,rows[1].cycles):"—"]:[fmt(r.local_requests),fmt(r.cxl_requests),fmt(100*r.cxl_packets/(r.local_packets+r.cxl_packets),1)+"%"];
+      table+='<tr class="'+(i?"":"group")+'">'+[i?"":name,labels[tab][i],fmt(r.cycles/1000,3),fmt(r.ipc,3),fmt(r.messages),fmt(r.c2c),fmt(r.host_to_sf+r.sf_to_host),...rest].map(t=>"<td>"+t+"</td>").join("")+"</tr>";
+   });
+   grid+="</article>";
+ }
+ el("grid").innerHTML=grid;
+ el("table").innerHTML=table+"</tbody>";
+ el("note").textContent=tab===1?"短窗加载按发出时刻归组。后端均值从 Directory 本地请求计至响应，包含读写、指令和其他数据访问。":"工作集按字节均分，不保证请求数量均分。表中占比按工作数组的 Ruby 读写包计算。";
+}
+function choose(i){
+ tab=i;
+ for(let k=0;k<3;k++)el("tab"+k).setAttribute("aria-pressed",String(i===k));
+ el("scope").textContent=scopes[i];
+ metrics=tab===1?burst.concat(common):common;
+ metric.innerHTML=metrics.map(m=>'<option value="'+m[0]+'">'+m[1]+'</option>').join("");
+ metric.value=metrics[0][0];
+ draw();
+}
+for(let k=0;k<3;k++)el("tab"+k).addEventListener("click",()=>choose(k));
+metric.addEventListener("change",draw);
+choose(0);
+</script>
+</html>

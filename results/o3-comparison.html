@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MESI_Three_Level 与 MESI_Ex · 多核性能和一致性流量</title>
+<style>
+* { box-sizing: border-box }
+:root {
+  --ink: #172e40;
+  --sub: #506779;
+  --rule: #d9e2e8;
+  --native: #425d85;
+  --ex: #087565;
+}
+body {
+  margin: 0;
+  font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  background: #f4f7f8;
+}
+main { max-width: 1140px; margin: auto; padding: 36px 24px }
+header { border-top: 4px solid var(--ex); padding: 16px 0 4px }
+.kicker { color: var(--ex); font-weight: 700; font-size: 13px; letter-spacing: .06em }
+h1, h2, h3 { margin: 0; line-height: 1.35 }
+h1 { font-size: clamp(25px, 4vw, 36px); margin: 7px 0; letter-spacing: -.025em }
+h2 { font-size: 20px }
+h3 { font-size: 16px }
+p { margin: 5px 0; color: var(--sub) }
+section { margin: 16px 0; padding: 22px 24px; background: white; border: 1px solid var(--rule); border-radius: 12px }
+.heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px }
+.controls { display: flex; background: #edf2f4; padding: 3px; border-radius: 8px; gap: 2px }
+button, select { font: inherit; color: inherit; background: transparent; font-size: 14px; cursor: pointer; border-radius: 6px; padding: 5px 11px; border: 0 }
+button:hover { background: #dae6ec }
+button[aria-pressed=true] { background: var(--ink); color: white }
+select { border: 1px solid #b5c4cd; margin-left: 6px }
+.note, label, footer { font-size: 13px; color: var(--sub) }
+.note { margin-top: 10px }
+.scroll { overflow-x: auto }
+table { font-size: 14px; width: 100%; text-align: right; border-collapse: collapse; white-space: nowrap }
+th, td { padding: 8px; border-bottom: 1px solid var(--rule) }
+th { font-weight: 600 }
+thead th { font-size: 13px; color: var(--sub); padding-top: 6px; padding-bottom: 6px }
+.summary { margin-top: 14px }
+.summary tr:first-child th[colspan] { text-align: center; background: #f4f7f9 }
+.summary .group { border-left: 1px solid var(--rule) }
+.summary th[scope=row], .summary th[rowspan]:first-child { text-align: left }
+.summary tbody tr:hover { background: #f5f9fa }
+.native { color: var(--native) }
+.ex { color: var(--ex) }
+.change { font-weight: 600 }
+.checksum { color: var(--sub); font: 12px/1.5 ui-monospace, monospace }
+.mismatch { color: #983b18; background: #fff4e9 }
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px 40px; margin-top: 20px }
+.grid table { table-layout: fixed }
+.grid th:first-child { width: 13%; text-align: left; padding-left: 0 }
+.grid :is(td, th):last-child { width: 23%; padding-right: 0 }
+.grid td { position: relative; padding-bottom: 10px }
+.grid td::after { content: ""; position: absolute; bottom: 2px; left: 6px; width: calc((100% - 14px) * var(--fraction, 0)); border-bottom: 4px solid currentColor }
+.grid tr.selected { background: #f0f5f7 }
+.grid tr.selected th { box-shadow: inset 3px 0 var(--ink); padding-left: 7px }
+footer { margin: 20px 0 }
+footer strong { color: var(--ink) }
+@media screen {
+  .summary tr.filtered { display: none }
+}
+@media (max-width: 900px) {
+  .grid { grid-template-columns: minmax(0, 1fr) }
+  main { padding: 22px 12px }
+  section { padding: 16px 12px }
+  .summary th[scope=row] { background: white; position: sticky; left: 0 }
+  button { padding: 6px 9px }
+}
+@media (max-width: 480px) {
+  .grid table, .grid thead th { font-size: 12px }
+  .grid td, .grid th { padding-inline: 3px }
+  .grid :is(td, th):last-child { width: 25% }
+  .grid tr.selected th { padding-left: 4px }
+}
+@media print {
+  @page { margin: 12mm }
+  body { background: white; font-size: 9pt }
+  main, section { padding: 0 }
+  header { padding: 8px 0 0 }
+  h1 { font-size: 18pt }
+  h2 { font-size: 13pt }
+  h3 { font-size: 11pt }
+  .controls, label { display: none }
+  section { border: 0; margin: 12px 0 }
+  .scroll { overflow: visible }
+  table, thead th, .checksum { font-size: 8pt }
+  th, td, thead th { padding: 4px 2px }
+  tr, article, footer { break-inside: avoid }
+  .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 22px }
+  .grid tr.selected th { box-shadow: none; padding-left: 0 }
+  .grid tr.selected { background: none }
+  .note, footer { font-size: 9pt }
+  #scaling { break-before: page }
+}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="kicker">gem5 v23.1　/　RiscvO3CPU　/　普通内存</div>
+    <h1>三级缓存的多核性能与一致性流量</h1>
+    <p>以原生 <strong class="native">MESI_Three_Level</strong> 为基准，对比 <strong class="ex">MESI_Ex</strong> 在相同工作量和核心数下的表现。</p>
+  </header>
+  <noscript>请启用 JavaScript 查看本地数据和图表。</noscript>
+  <section>
+    <div class="heading">
+      <h2>并行区间耗时与消息数</h2>
+      <div class="controls" id="cores" role="group" aria-label="核心数"></div>
+    </div>
+    <div class="scroll">
+      <table class="summary" aria-label="两种协议的模拟时间、消息数与结果校验和">
+        <thead>
+          <tr>
+            <th rowspan="2">负载</th><th rowspan="2">核数</th>
+            <th class="group" colspan="3">模拟时间（µs）</th>
+            <th class="group" colspan="3">核心侧一致性消息（条）</th>
+            <th class="group" rowspan="2">结果校验和</th>
+          </tr>
+          <tr>
+            <th class="group native">原生</th><th class="ex">Ex</th><th>变化</th>
+            <th class="group native">原生</th><th class="ex">Ex</th><th>变化</th>
+          </tr>
+        </thead>
+        <tbody id="summary"></tbody>
+      </table>
+    </div>
+    <p class="note">变化 =（Ex − 原生）÷ 原生 × 100%。负值表示减少，原生值为零时显示“—”。同一对结果的校验和相同时只列一次。</p>
+  </section>
+  <section id="scaling">
+    <div class="heading">
+      <h2 id="title" aria-live="polite"></h2>
+      <label>对照指标<select id="metric"></select></label>
+    </div>
+    <p class="note" id="detail"></p>
+    <div id="charts" class="grid"></div>
+    <p class="note">每个负载的条形从零开始，两种协议共用该负载的最大值作为刻度。跨负载比较请看数值。</p>
+  </section>
+  <footer>
+    <p><strong>配置</strong>　1 GHz，每核 L0 指令和数据缓存各 4 KiB、统一 L1 为 8 KiB，共享 L2 为 32 KiB。缓存行 64 B，DDR3-1600 地址范围 64 MiB，未启用 CXL。</p>
+    <p><strong>统计范围</strong>　只统计 workbegin 至 workend 的并行区间。核心侧消息按接收端实际消费计数，去除重复，排除内存目录通信。私有 L1 收发字节分方向统计，同一条核间消息可能同时出现在两侧。</p>
+    <p><strong>解释限制</strong>　原生 L2 经片上网络访问内存目录，Ex 的 Home 与内存目录直连。后端路径也会影响时延和网络占用，性能差异不能单独归因于排他性。</p>
+  </footer>
+</main>
+<script type="application/json" id="data">[{"protocol": "MESI_Three_Level", "workload": "blackscholes", "size": 128, "rounds": 1, "cores": 1, "llc_kib": 32, "checksum": "8860035795863483594", "elf_sha256": "a8a46a9df59d3a20b0c11029272da9f18f756e204cacfd67257e81f70250e7bd", "ticks": 2313438000, "us": 2313.438, "instructions": 4596819, "mean_ipc": 1.98701, "messages": 46559, "inv": 0, "inv_already_i": 0, "fwd_gets": 0, "fwd_getx": 0, "l1_replies": 18624, "llc_requests": 18624, "llc_private_responses": 0, "llc_unblocks": 9311, "backend_replies": 79, "llc_replacements_sending_inv": 0, "ex_shared_gets_to_memory": 0, "l1_in_bytes": 744960, "l1_in_packets": 18624, "l1_in_data_packets": 9312, "l1_out_bytes": 238720, "l1_out_packets": 27936, "l1_out_data_packets": 238, "l1_put_data": 238, "l1_put_control": 9074, "dram_read_bytes": 4800, "dram_write_bytes": 0, "roi_l0_i_failed_sc": 0, "full_run_l0_i_failed_sc": 0, "dram_bytes": 4800, "speedup": 1.0}, {"protocol": "MESI_Ex", "workload": "blackscholes", "size": 128, "rounds": 1, "cores": 1, "llc_kib": 32, "checksum": "8860035795863483594", "elf_sha256": "a8a46a9df59d3a20b0c11029272da9f18f756e204cacfd67257e81f70250e7bd", "ticks": 2326339000, "us": 2326.339, "instructions": 4596819, "mean_ipc": 1.97599, "messages": 46574, "inv": 0, "inv_already_i": 0, "fwd_gets": 0, "fwd_getx": 0, "l1_replies": 18630, "llc_requests": 18630, "llc_private_responses": 0, "llc_unblocks": 9314, "backend_replies": 75, "llc_replacements_sending_inv": 0, "ex_shared_gets_to_memory": 0, "l1_in_bytes": 745200, "l1_in_packets": 18630, "l1_in_data_packets": 9315, "l1_out_bytes": 819712, "l1_out_packets": 27944, "l1_out_data_packets": 9315, "l1_put_data": 9315, "l1_put_control": 0, "dram_read_bytes": 4800, "dram_write_bytes": 0, "roi_l0_i_failed_sc": 0, "full_run_l0_i_failed_sc": 0, "dram_bytes": 4800, "speedup": 1.0}, {"protocol": "MESI_Three_Level", "workload": "blackscholes", "size": 128, "rounds": 1, "cores": 2, "llc_kib": 32, "checksum": "8860035795863483594", "elf_sha256": "a8a46a9df59d3a20b0c11029272da9f18f756e204cacfd67257e81f70250e7bd", "ticks": 1190458000, "us": 1190.458, "instructions": 4626100, "mean_ipc": 1.94299, "messages": 39265, "inv": 0, "inv_already_i": 0, "fwd_gets": 63, "fwd_getx": 3, "l1_replies": 17601, "llc_requests": 17599, "llc_private_responses": 63, "llc_unblocks": 3936, "backend_replies": 88, "llc_replacements_sending_inv": 0, "ex_shared_gets_to_memory": 0, "l1_in_bytes": 1021720, "l1_in_packets": 17667, "l1_in_data_packets": 13756, "l1_out_bytes": 266040, "l1_out_packets": 21663, "l1_out_data_packets": 1449, "l1_put_data": 1320, "l1_put_control": 2525, "dram_read_bytes": 5056, "dram_write_bytes": 0, "roi_l0_i_failed_sc": 0, "full_run_l0_i_failed_sc": 0, "dram_bytes": 5056, "speedup": 1.9433}, {"protocol": "MESI_Ex", "workload": "blackscholes", "size": 128, "rounds": 1, "cores": 2, "llc_kib": 32, "checksum": "8860035795863483594", "elf_sha256": "a8a46a9df59d3a20b0c11029272da9f18f756e204cacfd67257e81f70250e7bd", "ticks": 1393033000, "us": 1393.033, "instructions": 4682976, "mean_ipc": 1.68086, "messages": 68053, "inv": 0, "inv_already_i": 0, "fwd_gets": 347, "fwd_getx": 3, "l1_replies": 26924, "llc_requests": 26922, "llc_private_responses": 347, "llc_unblocks": 13510, "backend_replies": 7945, "llc_replacements_sending_inv": 0, "ex_shared_gets_to_memory": 7851, "l1_in_bytes": 1082768, "l1_in_packets": 27274, "l1_in_data_packets": 13509, "l1_out_bytes": 1232200, "l1_out_packets": 41129, "l1_out_data_packets": 14112, "l1_put_data": 13415, "l1_put_control": 0, "dram_read_bytes": 499200, "dram_write_bytes": 0, "roi_l0_i_failed_sc": 0, "full_run_l0_i_failed_sc": 0, "dram_bytes": 499200, "speedup": 1.67}, {"protocol": "MESI_Three_Level", "workload": "blackscholes", "size": 128, "rounds": 1, "cores": 4, "llc_kib": 32, "checksum": "8860035795863483594", "elf_sha256": "a8a46a9df59d3a20b0c11029272da9f18f756e204cacfd67257e81f70250e7bd", "ticks": 618131000, "us": 618.131, "instructions": 4652733, "mean_ipc": 1.88177, "messages": 37044, "inv": 7, "inv_already_i": 0, "fwd_gets": 73, "fwd_getx": 2, "l1_replies": 16895, "llc_requests": 16888, "llc_private_responses": 73, "llc_unblocks": 3106, "backend_replies": 113, "llc_replacements_sending_inv": 0, "ex_shared_gets_to_memory": 0, "l1_in_bytes": 1025992, "l1_in_packets": 16977, "l1_in_data_packets": 13909, "l1_out_bytes": 261224, "l1_out_packets": 20149, "l1_out_data_packets": 1563, "l1_put_data": 1415, "l1_put_control": 1564, "dram_read_bytes": 5824, "dram_write_bytes": 0, "roi_l0_i_failed_sc": 0, "full_run_l0_i_failed_sc": 0, "dram_bytes": 5824, "speedup": 3.7426}, {"protocol": "MESI_Ex", "workload": "blackscholes", "size": 128, "rounds": 1, "cores": 4, "llc_kib": 32, "checksum": "8860035795863483594", "elf_sha256": "a8a46a9df59d3a20b0c11029272da9f18f756e204cacfd67257e81f70250e7bd", "ticks": 756805000, "us": 756.805, "instructions": 4749176, "mean_ipc": 1.56882, "messages": 65955, "inv": 7, "inv_already_i": 0, "fwd_gets": 433, "fwd_getx": 1, "l1_replies": 25980, "llc_requests": 25978, "llc_private_responses": 440, "llc_unblocks": 13116, "backend_replies": 8640, "llc_replacements_sending_inv": 0, "ex_shared_gets_to_memory": 8521, "l1_in_bytes": 1050728, "l1_in_packets": 26421, "l1_in_data_packets": 13115, "l1_out_bytes": 1198584, "l1_out_packets": 39967, "l1_out_data_packets": 13732, "l1_put_data": 12865, "l1_put_control": 0, "dram_read_bytes": 531968, "dram_write_bytes": 0, "roi_l0_i_failed_sc": 0, "full_run_l0_i_failed_sc": 0, "dram_bytes": 531968, "speedup": 3.0739}, {"protocol": "MESI_Three_Level", "workload": "blackscholes", "size": 128, "rounds": 1, "cores": 8, "llc_kib": 32, "checksum": "8860035795863483594", "elf_sha256": "a8a46a9df59d3a20b0c11029272da9f18f756e204cacfd67257e81f70250e7bd", "ticks": 311594000, "us": 311.594, "instructions": 4662409, "mean_ipc": 1.87039, "messages": 35599, "inv": 1385, "inv_already_i": 143, "fwd_gets": 102, "fwd_getx": 8, "l1_replies": 15082, "llc_requests": 15073, "llc_private_responses": 1478, "llc_unblocks": 2471, "backend_replies": 1884, "llc_replacements_sending_inv": 873, "ex_shared_gets_to_memory": 0, "l1_in_bytes": 1003208, "l1_in_packets": 16577, "l1_in_data_packets": 13603, "l1_out_bytes": 283368, "l1_out_packets": 19141, "l1_out_data_packets": 2035, "l1_put_data": 1097, "l1_put_control": 373, "dram_read_bytes": 12096, "dram_write_bytes": 0, "roi_l0_i_failed_sc": 0, "full_run_l0_i_failed_sc": 0, "dram_bytes": 12096, "speedup": 7.4245}, {"protocol": "MESI_Ex", "workload": "blackscholes", "size": 128, "rounds": 1, "cores": 8, "llc_kib": 32, "checksum": "8860035795863483594", "elf_sha256": "a8a46a9df59d3a20b0c11029272da9f18f756e204cacfd67257e81f70250e7bd", "ticks": 391188000, "us": 391.188, "instructions": 4782023, "mean_ipc": 1.52805, "messages": 58943, "inv": 15, "inv_already_i": 0, "fwd_gets": 415, "fwd_getx": 4, "l1_replies": 23129, "llc_requests": 23127, "llc_private_responses": 430, "llc_unblocks": 11823, "backend_replies": 9371, "llc_replacements_sending_inv": 0, "ex_shared_gets_to_memory": 9210, "l1_in_bytes": 945112, "l1_in_packets": 23563, "l1_in_data_packets": 11822, "l1_out_bytes": 1063416, "l1_out_packets": 35799, "l1_out_data_packets": 12141, "l1_put_data": 11307, "l1_put_control": 0, "dram_read_bytes": 562560, "dram_write_bytes": 2048, "roi_l0_i_failed_sc": 0, "full_run_l0_i_failed_sc": 0, "dram_bytes": 564608, "speedup": 5.9469}, {"protocol": "MESI_Three_Level", "workload": "lu", "size": 64, "rounds": 1, "cores": 1, "llc_kib": 32, "checksum": "13768652456958885888", "elf_sha256": "57a7e8020ae6efc50714aeb7262330cc4c3b0cc5b5806ba9fba1865064e04dbe", "ticks": 1024885000, "us": 1024.885, "instructions": 636949, "mean_ipc": 0.62148, "messages": 64390, "inv": 0, "inv_already_i": 0, "fwd_gets": 0, "fwd_getx": 0, "l1_replies": 25756, "llc_requests": 25756, "llc_private_responses": 0, "llc_unblocks": 12878, "backend_replies": 1172, "llc_replacements_sending_inv": 0, "ex_shared_gets_to_memory": 0, "l1_in_bytes": 1030240, "l1_in_packets": 25756, "l1_in_data_packets": 12878, "l1_out_bytes": 1050000, "l1_out_packets": 38634, "l1_out_data_packets": 11577, "l1_put_data": 11577, "l1_put_control": 1301, "dram_read_bytes": 15040, "dram_write_bytes": 31552, "roi_l0_i_failed_sc": 0, "full_run_l0_i_failed_sc": 0, "dram_bytes": 46592, "speedup": 1.0}, {"protocol": "MESI_Ex", "workload": "lu", "size": 64, "rounds": 1, "cores": 1, "llc_kib": 32, "checksum": "13768652456958885888", "elf_sha256": "57a7e8020ae6efc50714aeb7262330cc4c3b0cc5b5806ba9fba1865064e04dbe", "ticks": 1006084000, "us": 1006.084, "instructions": 636949, "mean_ipc": 0.6331, "messages": 64395, "inv": 0, "inv_already_i": 0, "fwd_gets": 0, "fwd_getx": 0, "l1_replies": 25758, "llc_requests": 25758, "llc_private_responses": 0, "llc_unblocks": 12879, "backend_replies": 27, "llc_replacements_sending_inv": 0, "ex_shared_gets_to_memory": 0, "l1_in_bytes": 1030320, "l1_in_packets": 25758, "l1_in_data_packets": 12879, "l1_out_bytes": 1133352, "l1_out_packets": 38637, "l1_out_data_packets": 12879, "l1_put_data": 12879, "l1_put_control": 0, "dram_read_bytes": 832, "dram_write_bytes": 0, "roi_l0_i_failed_sc": 0, "full_run_l0_i_failed_sc": 0, "dram_bytes": 832, "speedup": 1.0}, {"protocol": "MESI_Three_Level", "workload": "lu", "size": 64, "rounds": 1, "cores": 2, "llc_kib": 32, "checksum": "13768652456958885888", "elf_sha256": "57a7e8020ae6efc50714aeb7262330cc4c3b0cc5b5806ba9fba1865064e04dbe", "ticks": 549098000, "us": 549.098, "instructions": 651080, "mean_ipc": 0.59286, "messages": 63884, "inv": 237, "inv_already_i": 71, "fwd_gets": 393, "fwd_getx": 65, "l1_replies": 25120, "llc_requests": 25055, "llc_private_responses": 562, "llc_unblocks": 12452, "backend_replies": 2000, "llc_replacements_sending_inv": 113, "ex_shared_gets_to_memory": 0, "l1_in_bytes": 1063992, "l1_in_packets": 25815, "l1_in_data_packets": 13398, "l1_out_bytes": 1101216, "l1_out_packets": 38596, "l1_out_data_packets": 12382, "l1_put_data": 11506, "l1_put_control": 82, "dram_read_bytes": 37312, "dram_write_bytes": 56256, "roi_l0_i_failed_sc": 0, "full_run_l0_i_failed_sc": 0, "dram_bytes": 93568, "speedup": 1.8665}, {"protocol": "MESI_Ex", "workload": "lu", "size": 64, "rounds": 1, "cores": 2, "llc_kib": 32, "checksum": "13768652456958885888", "elf_sha256": "57a7e8020ae6efc50714aeb7262330cc4c3b0cc5b5806ba9fba1865064e04dbe", "ticks": 528634000, "us": 528.634, "instructions": 649139, "mean_ipc": 0.61398, "messages": 67705, "inv": 81, "inv_already_i": 0, "fwd_gets": 411, "fwd_getx": 66, "l1_replies": 26594, "llc_requests": 26594, "llc_private_responses": 492, "llc_unblocks": 13467, "backend_replies": 1572, "llc_replacements_sending_inv": 0, "ex_shared_gets_to_memory": 990, "l1_in_bytes": 1073920, "l1_in_packets": 27152, "l1_in_data_packets": 13386, "l1_out_bytes": 1225200, "l1_out_packets": 41030, "l1_out_data_packets": 14015, "l1_put_data": 13127, "l1_put_control": 0, "dram_read_bytes": 28800, "dram_write_bytes": 27968, "roi_l0_i_failed_sc": 0, "full_run_l0_i_failed_sc": 0, "dram_bytes": 56768, "speedup": 1.9032}, {"protocol": "MESI_Three_Level", "workload": "lu", "size": 64, "rounds": 1, "cores": 4, "llc_kib": 32, "checksum": "13768652456958885888", "elf_sha256": "57a7e8020ae6efc50714aeb7262330cc4c3b0cc5b5806ba9fba1865064e04dbe", "ticks": 297676000, "us": 297.676, "instructions": 675139, "mean_ipc": 0.56701, "messages": 66473, "inv": 594, "inv_already_i": 120, "fwd_gets": 378, "fwd_getx": 211, "l1_replies": 26062, "llc_requests": 25872, "llc_private_responses": 775, "llc_unblocks": 12581, "backend_replies": 2072, "llc_replacements_sending_inv": 186, "ex_shared_gets_to_memory": 0, "l1_in_bytes": 1131368, "l1_in_packets": 27245, "l1_in_data_packets": 14272, "l1_out_bytes": 1120880, "l1_out_packets": 40014, "l1_out_data_packets": 12512, "l1_put_data": 11492, "l1_put_control": 35, "dram_read_bytes": 42304, "dram_write_bytes": 53632, "roi_l0_i_failed_sc": 0, "full_run_l0_i_failed_sc": 0, "dram_bytes": 95936, "speedup": 3.443}, {"protocol": "MESI_Ex", "workload": "lu", "size": 64, "rounds": 1, "cores": 4, "llc_kib": 32, "checksum": "13768652456958885888", "elf_sha256": "57a7e8020ae6efc50714aeb7262330cc4c3b0cc5b5806ba9fba1865064e04dbe", "ticks": 285033000, "us": 285.033, "instructions": 668856, "mean_ipc": 0.58665, "messages": 71120, "inv": 223, "inv_already_i": 0, "fwd_gets": 430, "fwd_getx": 202, "l1_replies": 27674, "llc_requests": 27676, "llc_private_responses": 653, "llc_unblocks": 14262, "backend_replies": 2180, "llc_replacements_sending_inv": 0, "ex_shared_gets_to_memory": 1649, "l1_in_bytes": 1135304, "l1_in_packets": 28529, "l1_in_data_packets": 14173, "l1_out_bytes": 1272120, "l1_out_packets": 43223, "l1_out_data_packets": 14474, "l1_put_data": 13412, "l1_put_control": 0, "dram_read_bytes": 32576, "dram_write_bytes": 25216, "roi_l0_i_failed_sc": 0, "full_run_l0_i_failed_sc": 0, "dram_bytes": 57792, "speedup": 3.5297}, {"protocol": "MESI_Three_Level", "workload": "lu", "size": 64, "rounds": 1, "cores": 8, "llc_kib": 32, "checksum": "13768652456958885888", "elf_sha256": "57a7e8020ae6efc50714aeb7262330cc4c3b0cc5b5806ba9fba1865064e04dbe", "ticks": 174000000, "us": 174.0, "instructions": 725626, "mean_ipc": 0.52128, "messages": 64649, "inv": 1201, "inv_already_i": 255, "fwd_gets": 372, "fwd_getx": 464, "l1_replies": 25254, "llc_requests": 24811, "llc_private_responses": 1123, "llc_unblocks": 11424, "backend_replies": 2134, "llc_replacements_sending_inv": 259, "ex_shared_gets_to_memory": 0, "l1_in_bytes": 1161496, "l1_in_packets": 27291, "l1_in_data_packets": 14737, "l1_out_bytes": 1031392, "l1_out_packets": 38644, "l1_out_data_packets": 11285, "l1_put_data": 9978, "l1_put_control": 24, "dram_read_bytes": 46144, "dram_write_bytes": 54144, "roi_l0_i_failed_sc": 0, "full_run_l0_i_failed_sc": 0, "dram_bytes": 100288, "speedup": 5.8901}, {"protocol": "MESI_Ex", "workload": "lu", "size": 64, "rounds": 1, "cores": 8, "llc_kib": 32, "checksum": "13768652456958885888", "elf_sha256": "57a7e8020ae6efc50714aeb7262330cc4c3b0cc5b5806ba9fba1865064e04dbe", "ticks": 171552000, "us": 171.552, "instructions": 724170, "mean_ipc": 0.52766, "messages": 72098, "inv": 488, "inv_already_i": 0, "fwd_gets": 426, "fwd_getx": 461, "l1_replies": 27557, "llc_requests": 27558, "llc_private_responses": 914, "llc_unblocks": 14694, "backend_replies": 3800, "llc_replacements_sending_inv": 0, "ex_shared_gets_to_memory": 3239, "l1_in_bytes": 1166176, "l1_in_packets": 28932, "l1_in_data_packets": 14605, "l1_out_bytes": 1259760, "l1_out_packets": 44054, "l1_out_data_packets": 14177, "l1_put_data": 12864, "l1_put_control": 0, "dram_read_bytes": 54208, "dram_write_bytes": 26688, "roi_l0_i_failed_sc": 0, "full_run_l0_i_failed_sc": 0, "dram_bytes": 80896, "speedup": 5.8646}, {"protocol": "MESI_Three_Level", "workload": "radix", "size": 8192, "rounds": 1, "cores": 1, "llc_kib": 32, "checksum": "96084712728013910", "elf_sha256": "e26b21fd0517cba871cb68ba28a92113484dec858eede1fc4abcbec67cd52b0d", "ticks": 1359193000, "us": 1359.193, "instructions": 1771737, "mean_ipc": 1.30352, "messages": 293320, "inv": 0, "inv_already_i": 0, "fwd_gets": 0, "fwd_getx": 0, "l1_replies": 117328, "llc_requests": 117328, "llc_private_responses": 0, "llc_unblocks": 58664, "backend_replies": 22488, "llc_replacements_sending_inv": 0, "ex_shared_gets_to_memory": 0, "l1_in_bytes": 4693120, "l1_in_packets": 117328, "l1_in_data_packets": 58664, "l1_out_bytes": 4631296, "l1_out_packets": 175992, "l1_out_data_packets": 50365, "l1_put_data": 50365, "l1_put_control": 8299, "dram_read_bytes": 611264, "dram_write_bytes": 337856, "roi_l0_i_failed_sc": 0, "full_run_l0_i_failed_sc": 0, "dram_bytes": 949120, "speedup": 1.0}, {"protocol": "MESI_Ex", "workload": "radix", "size": 8192, "rounds": 1, "cores": 1, "llc_kib": 32, "checksum": "96084712728013910", "elf_sha256": "e26b21fd0517cba871cb68ba28a92113484dec858eede1fc4abcbec67cd52b0d", "ticks": 1214003000, "us": 1214.003, "instructions": 1771737, "mean_ipc": 1.45942, "messages": 292765, "inv": 0, "inv_already_i": 0, "fwd_gets": 0, "fwd_getx": 0, "l1_replies": 117106, "llc_requests": 117106, "llc_private_responses": 0, "llc_unblocks": 58553, "backend_replies": 13345, "llc_replacements_sending_inv": 0, "ex_shared_gets_to_memory": 0, "l1_in_bytes": 4684240, "l1_in_packets": 117106, "l1_in_data_packets": 58553, "l1_out_bytes": 5152664, "l1_out_packets": 175659, "l1_out_data_packets": 58553, "l1_put_data": 58553, "l1_put_control": 0, "dram_read_bytes": 521664, "dram_write_bytes": 288448, "roi_l0_i_failed_sc": 0, "full_run_l0_i_failed_sc": 0, "dram_bytes": 810112, "speedup": 1.0}, {"protocol": "MESI_Three_Level", "workload": "radix", "size": 8192, "rounds": 1, "cores": 2, "llc_kib": 32, "checksum": "96084712728013910", "elf_sha256": "e26b21fd0517cba871cb68ba28a92113484dec858eede1fc4abcbec67cd52b0d", "ticks": 763859000, "us": 763.859, "instructions": 1793008, "mean_ipc": 1.17365, "messages": 291623, "inv": 1517, "inv_already_i": 215, "fwd_gets": 159, "fwd_getx": 34, "l1_replies": 115010, "llc_requests": 114968, "llc_private_responses": 1635, "llc_unblocks": 58300, "backend_replies": 24354, "llc_replacements_sending_inv": 1357, "ex_shared_gets_to_memory": 0, "l1_in_bytes": 4664512, "l1_in_packets": 116720, "l1_in_data_packets": 58293, "l1_out_bytes": 4638064, "l1_out_packets": 175134, "l1_out_data_packets": 50578, "l1_put_data": 49610, "l1_put_control": 7025, "dram_read_bytes": 614848, "dram_write_bytes": 376256, "roi_l0_i_failed_sc": 0, "full_run_l0_i_failed_sc": 0, "dram_bytes": 991104, "speedup": 1.7794}, {"protocol": "MESI_Ex", "workload": "radix", "size": 8192, "rounds": 1, "cores": 2, "llc_kib": 32, "checksum": "96084712728013910", "elf_sha256": "e26b21fd0517cba871cb68ba28a92113484dec858eede1fc4abcbec67cd52b0d", "ticks": 653725000, "us": 653.725, "instructions": 1783411, "mean_ipc": 1.36404, "messages": 291016, "inv": 40, "inv_already_i": 0, "fwd_gets": 174, "fwd_getx": 30, "l1_replies": 116179, "llc_requests": 116178, "llc_private_responses": 214, "llc_unblocks": 58201, "backend_replies": 12908, "llc_replacements_sending_inv": 0, "ex_shared_gets_to_memory": 0, "l1_in_bytes": 4653688, "l1_in_packets": 116423, "l1_in_data_packets": 58161, "l1_out_bytes": 5133160, "l1_out_packets": 174797, "l1_out_data_packets": 58356, "l1_put_data": 57978, "l1_put_control": 0, "dram_read_bytes": 481344, "dram_write_bytes": 291072, "roi_l0_i_failed_sc": 0, "full_run_l0_i_failed_sc": 0, "dram_bytes": 772416, "speedup": 1.8571}, {"protocol": "MESI_Three_Level", "workload": "radix", "size": 8192, "rounds": 1, "cores": 4, "llc_kib": 32, "checksum": "96084712728013910", "elf_sha256": "e26b21fd0517cba871cb68ba28a92113484dec858eede1fc4abcbec67cd52b0d", "ticks": 494667000, "us": 494.667, "instructions": 1819133, "mean_ipc": 0.91937, "messages": 281470, "inv": 5361, "inv_already_i": 301, "fwd_gets": 311, "fwd_getx": 79, "l1_replies": 107146, "llc_requests": 107022, "llc_private_responses": 5548, "llc_unblocks": 56003, "backend_replies": 27848, "llc_replacements_sending_inv": 4769, "ex_shared_gets_to_memory": 0, "l1_in_bytes": 4505032, "l1_in_packets": 112897, "l1_in_data_packets": 56279, "l1_out_bytes": 4652664, "l1_out_packets": 169087, "l1_out_data_packets": 51562, "l1_put_data": 47760, "l1_put_control": 2914, "dram_read_bytes": 625600, "dram_write_bytes": 471424, "roi_l0_i_failed_sc": 0, "full_run_l0_i_failed_sc": 0, "dram_bytes": 1097024, "speedup": 2.7477}, {"protocol": "MESI_Ex", "workload": "radix", "size": 8192, "rounds": 1, "cores": 4, "llc_kib": 32, "checksum": "96084712728013910", "elf_sha256": "e26b21fd0517cba871cb68ba28a92113484dec858eede1fc4abcbec67cd52b0d", "ticks": 387168000, "us": 387.168, "instructions": 1799665, "mean_ipc": 1.16207, "messages": 272147, "inv": 122, "inv_already_i": 0, "fwd_gets": 327, "fwd_getx": 91, "l1_replies": 108340, "llc_requests": 108339, "llc_private_responses": 449, "llc_unblocks": 54479, "backend_replies": 7842, "llc_replacements_sending_inv": 0, "ex_shared_gets_to_memory": 324, "l1_in_bytes": 4353152, "l1_in_packets": 108880, "l1_in_data_packets": 54408, "l1_out_bytes": 4804256, "l1_out_packets": 163684, "l1_out_data_packets": 54606, "l1_put_data": 53861, "l1_put_control": 0, "dram_read_bytes": 209856, "dram_write_bytes": 202176, "roi_l0_i_failed_sc": 0, "full_run_l0_i_failed_sc": 0, "dram_bytes": 412032, "speedup": 3.1356}, {"protocol": "MESI_Three_Level", "workload": "radix", "size": 8192, "rounds": 1, "cores": 8, "llc_kib": 32, "checksum": "96084712728013910", "elf_sha256": "e26b21fd0517cba871cb68ba28a92113484dec858eede1fc4abcbec67cd52b0d", "ticks": 416667000, "us": 416.667, "instructions": 1876797, "mean_ipc": 0.56304, "messages": 279792, "inv": 9290, "inv_already_i": 395, "fwd_gets": 676, "fwd_getx": 209, "l1_replies": 102562, "llc_requests": 102300, "llc_private_responses": 9693, "llc_unblocks": 55062, "backend_replies": 31234, "llc_replacements_sending_inv": 7738, "ex_shared_gets_to_memory": 0, "l1_in_bytes": 4477256, "l1_in_packets": 112737, "l1_in_data_packets": 55865, "l1_out_bytes": 4505640, "l1_out_packets": 168213, "l1_out_data_packets": 49374, "l1_put_data": 45634, "l1_put_control": 667, "dram_read_bytes": 664768, "dram_write_bytes": 628288, "roi_l0_i_failed_sc": 0, "full_run_l0_i_failed_sc": 1, "dram_bytes": 1293056, "speedup": 3.2621}, {"protocol": "MESI_Ex", "workload": "radix", "size": 8192, "rounds": 1, "cores": 8, "llc_kib": 32, "checksum": "96084712728013910", "elf_sha256": "e26b21fd0517cba871cb68ba28a92113484dec858eede1fc4abcbec67cd52b0d", "ticks": 319360000, "us": 319.36, "instructions": 1820337, "mean_ipc": 0.71249, "messages": 259479, "inv": 634, "inv_already_i": 0, "fwd_gets": 647, "fwd_getx": 2464, "l1_replies": 101040, "llc_requests": 101037, "llc_private_responses": 1281, "llc_unblocks": 52376, "backend_replies": 3501, "llc_replacements_sending_inv": 0, "ex_shared_gets_to_memory": 502, "l1_in_bytes": 4181512, "l1_in_packets": 104785, "l1_in_data_packets": 52238, "l1_out_bytes": 4617440, "l1_out_packets": 157804, "l1_out_data_packets": 52422, "l1_put_data": 48664, "l1_put_control": 0, "dram_read_bytes": 106944, "dram_write_bytes": 83136, "roi_l0_i_failed_sc": 0, "full_run_l0_i_failed_sc": 0, "dram_bytes": 190080, "speedup": 3.8014}, {"protocol": "MESI_Three_Level", "workload": "jacobi", "size": 96, "rounds": 6, "cores": 1, "llc_kib": 32, "checksum": "1495832309580", "elf_sha256": "ee5dcd4e385f6ab8a06f1b52090c1ef2ac7ad70c65879acbfdb63b93db95975e", "ticks": 545801000, "us": 545.801, "instructions": 1279397, "mean_ipc": 2.34407, "messages": 35450, "inv": 0, "inv_already_i": 0, "fwd_gets": 0, "fwd_getx": 0, "l1_replies": 14180, "llc_requests": 14180, "llc_private_responses": 0, "llc_unblocks": 7090, "backend_replies": 13794, "llc_replacements_sending_inv": 0, "ex_shared_gets_to_memory": 0, "l1_in_bytes": 567200, "l1_in_packets": 14180, "l1_in_data_packets": 7090, "l1_out_bytes": 390576, "l1_out_packets": 21270, "l1_out_data_packets": 3444, "l1_put_data": 3444, "l1_put_control": 3646, "dram_read_bytes": 441408, "dram_write_bytes": 232128, "roi_l0_i_failed_sc": 0, "full_run_l0_i_failed_sc": 0, "dram_bytes": 673536, "speedup": 1.0}, {"protocol": "MESI_Ex", "workload": "jacobi", "size": 96, "rounds": 6, "cores": 1, "llc_kib": 32, "checksum": "1495832309580", "elf_sha256": "ee5dcd4e385f6ab8a06f1b52090c1ef2ac7ad70c65879acbfdb63b93db95975e", "ticks": 503426000, "us": 503.426, "instructions": 1279397, "mean_ipc": 2.54138, "messages": 35455, "inv": 0, "inv_already_i": 0, "fwd_gets": 0, "fwd_getx": 0, "l1_replies": 14182, "llc_requests": 14182, "llc_private_responses": 0, "llc_unblocks": 7091, "backend_replies": 10594, "llc_replacements_sending_inv": 0, "ex_shared_gets_to_memory": 0, "l1_in_bytes": 567280, "l1_in_packets": 14182, "l1_in_data_packets": 7091, "l1_out_bytes": 624008, "l1_out_packets": 21273, "l1_out_data_packets": 7091, "l1_put_data": 7091, "l1_put_control": 0, "dram_read_bytes": 441408, "dram_write_bytes": 237568, "roi_l0_i_failed_sc": 0, "full_run_l0_i_failed_sc": 0, "dram_bytes": 678976, "speedup": 1.0}, {"protocol": "MESI_Three_Level", "workload": "jacobi", "size": 96, "rounds": 6, "cores": 2, "llc_kib": 32, "checksum": "1495832309580", "elf_sha256": "ee5dcd4e385f6ab8a06f1b52090c1ef2ac7ad70c65879acbfdb63b93db95975e", "ticks": 283912000, "us": 283.912, "instructions": 1280042, "mean_ipc": 2.25429, "messages": 35574, "inv": 164, "inv_already_i": 158, "fwd_gets": 82, "fwd_getx": 38, "l1_replies": 14007, "llc_requests": 14000, "llc_private_responses": 241, "llc_unblocks": 7042, "backend_replies": 13852, "llc_replacements_sending_inv": 79, "ex_shared_gets_to_memory": 0, "l1_in_bytes": 578640, "l1_in_packets": 14290, "l1_in_data_packets": 7255, "l1_out_bytes": 395776, "l1_out_packets": 21408, "l1_out_data_packets": 3508, "l1_put_data": 3306, "l1_put_control": 3434, "dram_read_bytes": 443264, "dram_write_bytes": 229632, "roi_l0_i_failed_sc": 0, "full_run_l0_i_failed_sc": 0, "dram_bytes": 672896, "speedup": 1.9224}, {"protocol": "MESI_Ex", "workload": "jacobi", "size": 96, "rounds": 6, "cores": 2, "llc_kib": 32, "checksum": "1495832309580", "elf_sha256": "ee5dcd4e385f6ab8a06f1b52090c1ef2ac7ad70c65879acbfdb63b93db95975e", "ticks": 264389000, "us": 264.389, "instructions": 1281147, "mean_ipc": 2.42284, "messages": 36046, "inv": 6, "inv_already_i": 0, "fwd_gets": 98, "fwd_getx": 37, "l1_replies": 14288, "llc_requests": 14288, "llc_private_responses": 104, "llc_unblocks": 7225, "backend_replies": 10592, "llc_replacements_sending_inv": 0, "ex_shared_gets_to_memory": 153, "l1_in_bytes": 577512, "l1_in_packets": 14429, "l1_in_data_packets": 7220, "l1_out_bytes": 640968, "l1_out_packets": 21753, "l1_out_data_packets": 7296, "l1_put_data": 7063, "l1_put_control": 0, "dram_read_bytes": 444224, "dram_write_bytes": 229376, "roi_l0_i_failed_sc": 0, "full_run_l0_i_failed_sc": 0, "dram_bytes": 673600, "speedup": 1.9041}, {"protocol": "MESI_Three_Level", "workload": "jacobi", "size": 96, "rounds": 6, "cores": 4, "llc_kib": 32, "checksum": "1495832309580", "elf_sha256": "ee5dcd4e385f6ab8a06f1b52090c1ef2ac7ad70c65879acbfdb63b93db95975e", "ticks": 155359000, "us": 155.359, "instructions": 1284960, "mean_ipc": 2.06773, "messages": 36532, "inv": 1493, "inv_already_i": 375, "fwd_gets": 131, "fwd_getx": 111, "l1_replies": 13012, "llc_requests": 13000, "llc_private_responses": 1604, "llc_unblocks": 7181, "backend_replies": 13775, "llc_replacements_sending_inv": 1219, "ex_shared_gets_to_memory": 0, "l1_in_bytes": 600856, "l1_in_packets": 14747, "l1_in_data_packets": 7545, "l1_out_bytes": 427832, "l1_out_packets": 22047, "l1_out_data_packets": 3929, "l1_put_data": 2508, "l1_put_control": 2932, "dram_read_bytes": 440832, "dram_write_bytes": 227904, "roi_l0_i_failed_sc": 0, "full_run_l0_i_failed_sc": 0, "dram_bytes": 668736, "speedup": 3.5132}, {"protocol": "MESI_Ex", "workload": "jacobi", "size": 96, "rounds": 6, "cores": 4, "llc_kib": 32, "checksum": "1495832309580", "elf_sha256": "ee5dcd4e385f6ab8a06f1b52090c1ef2ac7ad70c65879acbfdb63b93db95975e", "ticks": 135915000, "us": 135.915, "instructions": 1295906, "mean_ipc": 2.38367, "messages": 37176, "inv": 21, "inv_already_i": 0, "fwd_gets": 159, "fwd_getx": 110, "l1_replies": 14588, "llc_requests": 14586, "llc_private_responses": 180, "llc_unblocks": 7532, "backend_replies": 8971, "llc_replacements_sending_inv": 0, "ex_shared_gets_to_memory": 292, "l1_in_bytes": 600688, "l1_in_packets": 14878, "l1_in_data_packets": 7526, "l1_out_bytes": 659512, "l1_out_packets": 22567, "l1_out_data_packets": 7484, "l1_put_data": 7056, "l1_put_control": 0, "dram_read_bytes": 322432, "dram_write_bytes": 199936, "roi_l0_i_failed_sc": 0, "full_run_l0_i_failed_sc": 0, "dram_bytes": 522368, "speedup": 3.704}, {"protocol": "MESI_Three_Level", "workload": "jacobi", "size": 96, "rounds": 6, "cores": 8, "llc_kib": 32, "checksum": "1495832309580", "elf_sha256": "ee5dcd4e385f6ab8a06f1b52090c1ef2ac7ad70c65879acbfdb63b93db95975e", "ticks": 97070000, "us": 97.07, "instructions": 1289579, "mean_ipc": 1.66063, "messages": 40094, "inv": 7434, "inv_already_i": 31, "fwd_gets": 258, "fwd_getx": 259, "l1_replies": 8504, "llc_requests": 8465, "llc_private_responses": 7643, "llc_unblocks": 7531, "backend_replies": 13901, "llc_replacements_sending_inv": 6528, "ex_shared_gets_to_memory": 0, "l1_in_bytes": 660472, "l1_in_packets": 16455, "l1_in_data_packets": 8263, "l1_out_bytes": 481064, "l1_out_packets": 24205, "l1_out_data_packets": 4491, "l1_put_data": 80, "l1_put_control": 106, "dram_read_bytes": 444480, "dram_write_bytes": 227904, "roi_l0_i_failed_sc": 0, "full_run_l0_i_failed_sc": 0, "dram_bytes": 672384, "speedup": 5.6228}, {"protocol": "MESI_Ex", "workload": "jacobi", "size": 96, "rounds": 6, "cores": 8, "llc_kib": 32, "checksum": "1495832309580", "elf_sha256": "ee5dcd4e385f6ab8a06f1b52090c1ef2ac7ad70c65879acbfdb63b93db95975e", "ticks": 56956000, "us": 56.956, "instructions": 1294198, "mean_ipc": 2.84035, "messages": 26450, "inv": 75, "inv_already_i": 0, "fwd_gets": 317, "fwd_getx": 235, "l1_replies": 9951, "llc_requests": 9951, "llc_private_responses": 392, "llc_unblocks": 5529, "backend_replies": 1923, "llc_replacements_sending_inv": 0, "ex_shared_gets_to_memory": 643, "l1_in_bytes": 438032, "l1_in_packets": 10578, "l1_in_data_packets": 5522, "l1_out_bytes": 470072, "l1_out_packets": 16423, "l1_out_data_packets": 5292, "l1_put_data": 4423, "l1_put_control": 0, "dram_read_bytes": 85760, "dram_write_bytes": 26112, "roi_l0_i_failed_sc": 0, "full_run_l0_i_failed_sc": 0, "dram_bytes": 111872, "speedup": 8.8389}]</script>
+<script>
+"use strict";
+const rows = JSON.parse(document.getElementById("data").textContent);
+const workloads = {blackscholes: "Black-Scholes", lu: "稠密 LU", radix: "基数排序", jacobi: "二维 Jacobi"};
+const counts = [1, 2, 4, 8];
+const metrics = {
+  us: ["模拟时间（µs）", "并行工作区间的模拟耗时，包含线程间同步和等待时间。", 3],
+  messages: ["核心侧一致性消息（条）", "按接收端消费计数，排除内存目录通信。", 0],
+  inv: ["失效请求（条）", "私有 L1 实际消费的失效请求，含替换回收和接收时已失效的请求。", 0],
+  inv_already_i: ["接收时已处于 I 的失效请求（条）", "失效请求的子集，接收方已经不持有有效副本。", 0],
+  llc_replacements_sending_inv: ["触发失效的 LLC 替换（次）", "原生 LLC 在 SS 或 MT 状态下替换缓存行，可能向多个私有缓存发送失效。Ex 淘汰本地 victim 行时不触发此类失效。", 0],
+  fwd_gets: ["转发 GETS（条）", "向持有者转发的共享读请求。", 0],
+  fwd_getx: ["转发 GETX（条）", "向持有者转发的独占请求。", 0],
+  l1_in_bytes: ["L1 接收量（B）", "各私有 L1 接收端口的字节数之和。", 0],
+  l1_out_bytes: ["L1 发送量（B）", "各私有 L1 发送端口的字节数之和。", 0],
+  l1_put_data: ["L1 发出的整行回收包（个）", "请求通道中携带 64 B 数据的 PUTX 包。在 Ex 中，干净行也可能携带数据。", 0],
+  llc_unblocks: ["LLC 收到的解除阻塞消息（条）", "私有层完成授权后发送的 UNBLOCK 和 EXCLUSIVE_UNBLOCK。", 0],
+  dram_bytes: ["DRAM 读写总量（B）", "DRAM 接口实际读写的字节数之和，计时结束时不强制回写。", 0],
+  dram_read_bytes: ["DRAM 读取量（B）", "并行区间内从 DRAM 读取的字节数。", 0],
+  dram_write_bytes: ["DRAM 写入量（B）", "并行区间内写入 DRAM 的字节数，结束时不额外冲刷缓存。", 0],
+  mean_ipc: ["每核平均 IPC", "各核提交指令总数除以核数及区间周期数，包含自旋等待。", 4]
+};
+const summary = document.getElementById("summary");
+const charts = document.getElementById("charts");
+const selector = document.getElementById("metric");
+const controls = document.getElementById("cores");
+let selected = 8;
+
+function add(parent, tag, text, css = "") {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  node.className = css;
+  parent.append(node);
+  return node;
+}
+function pair(workload, cores) {
+  return ["MESI_Three_Level", "MESI_Ex"].map(protocol =>
+    rows.find(r => r.protocol === protocol && r.workload === workload && r.cores === cores)
+  );
+}
+function change(a, b) {
+  if (!a) return "—";
+  const percent = (b - a) / a * 100;
+  if (percent === 0) return "0.00%";
+  const absolute = Math.abs(percent);
+  if (absolute < .01) return percent > 0 ? "↑ <0.01%" : "↓ <0.01%";
+  return (percent > 0 ? "+" : "−") + absolute.toFixed(2) + "%";
+}
+function comparison(tr, key, native, ex, maximum) {
+  const digits = metrics[key][2];
+  const format = n => n.toLocaleString("en-US", {minimumFractionDigits: digits, maximumFractionDigits: digits});
+  const a = native[key], b = ex[key];
+  const left = add(tr, "td", format(a), "native group");
+  const right = add(tr, "td", format(b), "ex");
+  if (maximum > 0) {
+    left.style.setProperty("--fraction", a / maximum);
+    right.style.setProperty("--fraction", b / maximum);
+  }
+  add(tr, "td", change(a, b), "change");
+}
+for (const [key, name] of Object.entries(workloads)) {
+  for (const n of counts) {
+    const [native, ex] = pair(key, n);
+    const tr = summary.insertRow();
+    tr.dataset.cores = n;
+    add(tr, "th", name).scope = "row";
+    add(tr, "td", n);
+    comparison(tr, "us", native, ex);
+    comparison(tr, "messages", native, ex);
+    if (native.checksum === ex.checksum) {
+      add(tr, "td", native.checksum, "group checksum");
+    } else {
+      const cell = add(tr, "td", "", "group checksum mismatch");
+      add(cell, "div", "原生 " + native.checksum);
+      add(cell, "div", "Ex " + ex.checksum);
+    }
+  }
+}
+function draw() {
+  const key = selector.value;
+  document.getElementById("title").textContent = "各核数对照 · " + metrics[key][0];
+  document.getElementById("detail").textContent = metrics[key][1];
+  charts.replaceChildren();
+  for (const [workload, name] of Object.entries(workloads)) {
+    const article = add(charts, "article", "");
+    add(article, "h3", name);
+    const table = add(article, "table", "");
+    table.setAttribute("aria-label", name + " " + metrics[key][0]);
+    const header = table.createTHead().insertRow();
+    add(header, "th", "核数");
+    add(header, "th", "原生", "native");
+    add(header, "th", "Ex", "ex");
+    add(header, "th", "变化");
+    const body = table.createTBody();
+    const maximum = Math.max(...rows.filter(r => r.workload === workload).map(r => r[key]));
+    for (const n of counts) {
+      const tr = body.insertRow();
+      if (n === selected) tr.className = "selected";
+      add(tr, "th", n).scope = "row";
+      comparison(tr, key, ...pair(workload, n), maximum);
+    }
+  }
+}
+function selectCores(n) {
+  selected = n;
+  for (const button of controls.children) {
+    button.setAttribute("aria-pressed", Number(button.dataset.cores) === selected);
+  }
+  for (const row of summary.rows) {
+    row.className = selected && Number(row.dataset.cores) !== selected ? "filtered" : "";
+  }
+  draw();
+}
+for (const [key, [name]] of Object.entries(metrics)) {
+  add(selector, "option", name).value = key;
+}
+for (const n of [...counts, 0]) {
+  const button = add(controls, "button", n ? n + " 核" : "全部");
+  button.dataset.cores = n;
+  button.addEventListener("click", () => selectCores(n));
+}
+selector.addEventListener("change", draw);
+selectCores(selected);
+</script>
+</body>
+</html>

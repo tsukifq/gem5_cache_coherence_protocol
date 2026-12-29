@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Owner Migration · 双路一致性实验</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#143546;--muted:#536976;--bg:#f4f6f8;--teal:#006f68;--rust:#ad4919;--gray:#788fa3;--rule:#d6e0e5}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{margin:auto;max-width:1150px;padding:32px 24px 60px}
+header,nav,.flex,.key{display:flex;justify-content:space-between;flex-wrap:wrap;gap:10px;align-items:center}
+header,footer,p,small,.key{color:var(--muted)}header{font-size:14px}h1{font-size:clamp(26px,4vw,39px);margin:24px 0 8px;line-height:1.25;letter-spacing:-.03em}
+h2{font-size:19px;margin:0 0 8px}p{margin:4px 0 12px}section{border:1px solid var(--rule);border-radius:14px;padding:22px;background:white;margin:17px 0}
+nav{margin:22px 0 16px}button,select{border-radius:8px;border:1px solid var(--rule);padding:7px 13px;color:inherit;background:white;font:inherit;cursor:pointer}
+button[aria-pressed=true]{color:white;background:var(--ink);border-color:var(--ink)}button:hover,select:hover{border-color:var(--teal)}
+.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}.card{background:var(--bg);padding:13px 16px;border-radius:10px}
+.card b{display:block;font-size:28px}.down{color:var(--teal)}.up{color:var(--rust)}
+.key{justify-content:flex-start;gap:17px;font-size:13px}.key span:before{content:"";display:inline-block;width:10px;height:10px;background:var(--color);margin-right:6px;border-radius:2px}
+.strip{display:flex;overflow:hidden;border-radius:5px;height:25px;margin:10px 0}.strip i{background:var(--color)}
+.metric{display:grid;grid-template-columns:1.3fr 1.65fr 1.45fr .6fr;gap:12px;align-items:center;padding:8px 0;border-top:1px solid var(--rule)}
+.metric i{height:9px;background:var(--gray);display:block;border-radius:2px}.metric i+i{margin-top:4px;background:var(--teal)}
+.val,.diff{text-align:right;white-space:nowrap}.diff{font-weight:600}
+.scroll{overflow-x:auto}table{width:100%;min-width:575px;border-collapse:collapse}
+th,td{border-bottom:1px solid var(--rule);padding:8px 10px 8px 0;text-align:right;white-space:nowrap}
+th:first-child,td:first-child{text-align:left}th{font-size:13px;font-weight:500;color:var(--muted)}tr.selected{background:var(--bg)}
+footer{font-size:13px}a{color:var(--teal);text-underline-offset:3px}
+@media(max-width:740px){main{padding:20px 12px}body{font-size:14px}section{padding:15px 12px}.flex{gap:6px}button,select{padding:6px 9px}
+.cards{grid-template-columns:1fr 1fr}.card{padding:10px}.card b{font-size:23px}.metric{grid-template-columns:1fr auto;gap:6px 12px}.metric div{grid-row:2;grid-column:1}}
+</style>
+<main>
+<header><strong>GEM5 v23.1　/　MESI_Ex</strong><span>双路八核 RiscvO3CPU　·　普通 DRAM</span></header>
+<h1>脏共享行换出后，谁来负责写回？</h1>
+<p>Owned 基线在仍有读者时写回内存。开启迁移后，Home 询问其他读者能否接管，优先选择与 Home 同路的副本。两组均保留排他式 LLC 和同路优先 C2C。</p>
+<nav><div id="cases" class="flex" aria-label="选择工作负载"></div>
+<select id="index" aria-label="索引方式"><option value="0">线性索引 · 主实验</option></select></nav>
+<section>
+<div id="cards" class="cards" aria-live="polite"></div>
+<p id="summary"></p>
+<div class="scroll"><table>
+<thead><tr><th>工作负载</th><th>周期变化</th><th>远端读变化</th><th>DRAM 写突发变化</th><th>跨路字节变化</th></tr></thead>
+<tbody id="overview"></tbody></table></div>
+</section>
+<section>
+<h2>迁移握手与下一次责任变化</h2>
+<p id="offers"></p>
+<div class="strip" id="strip"></div>
+<div class="key" id="fate"></div>
+<p id="cost"></p>
+<small>按计时段内首次发起的事务分组，重试属于同一笔。每次成功接管都跟踪到下一次迁移、交给写者、交给 LLC 或仿真结束。重复迁移会让同一行被多次计数。</small>
+</section>
+<section>
+<h2>写回与内存控制器</h2>
+<div class="scroll"><table><thead><tr><th>方案</th><th>脏主退出写</th><th>LLC 逐出写</th><th>写请求合计</th><th>合并</th><th>新入队</th><th>写突发</th></tr></thead>
+<tbody id="writes"></tbody></table></div>
+<p id="queue"></p>
+<small>新入队数等于已发写突发数加写队列净增长。计时结束时没有强制刷新缓存或写队列。</small>
+</section>
+<section>
+<div class="flex"><h2>处理器、访存和跨路一致性流量</h2>
+<div class="key"><span style="--color:var(--gray)">Owned</span><span style="--color:var(--teal)">Owned + 迁移</span>每行独立刻度</div></div>
+<div id="metrics"></div>
+<small>远端读按内存控制器受理计数，远端 LLC 命中不计入。链路流量按双向实际消息计算，控制包 8 B，整行包 72 B。</small>
+</section>
+<footer>箭头表示 Owned → Owned + 迁移。百分比均为相同索引下的变化，周期越少表示模拟程序越快。<br>
+<a href="numa-owner-migration.md">实验报告</a>　<a href="numa-owner-migration.csv">完整 CSV</a>　<a href="numa-p0-owner-migration.csv">P0 回归</a>　<a href="numa-owner-migration-race.csv">并发换出</a></footer>
+</main>
+<script>
+const data=__ROWS__, el=id=>document.getElementById(id);
+const names={radix:"Radix",lu:"LU",blackscholes:"Black-Scholes",jacobi:"Jacobi"};
+const fmt=x=>x.toLocaleString("en-US",{maximumFractionDigits:3});
+const pct=(x,y)=>x?((y>x?"+":"")+((y-x)*100/x).toFixed(2)+"%"):(y?"新增 "+fmt(y):"持平");
+const cls=(x,y)=>y>x?"up":y<x?"down":"";
+const series=[["cycles","模拟周期"],["remote_reads","远端内存读"],["dram_write_bursts","DRAM 写突发"],["link_bytes","跨路总字节"],["dram_read_bursts","DRAM 读突发"],["link_control","跨路控制包"],["link_data","跨路整行包"],["cross_private_putx","跨路 PUTX"],["cross_c2c","跨路 C2C"],["private_inv","私有层失效"]];
+const fate=[["migration_again","再次迁移","#9d5a1f"],["migration_to_victim","进入 LLC","#718ba0"],["migration_to_writer","交给写者","#006f68"],["migration_resident","仍在私有缓存","#684c8e"]];
+const pair=c=>data.filter(r=>r.workload===c&&r.xor_index===Number(el("index").value));
+let current="radix";
+if(data.some(r=>r.xor_index))el("index").add(new Option("XOR 索引 · 独立对照","1"));
+else el("index").hidden=true;
+function draw(){
+ const [a,b]=pair(current);
+ for(const btn of el("cases").children)btn.setAttribute("aria-pressed",btn.value===current);
+ el("cards").innerHTML=series.slice(0,4).map(([k,title])=>'<div class="card">'+title+'<b class="'+cls(a[k],b[k])+'">'+pct(a[k],b[k])+'</b><small>'+fmt(a[k])+' → '+fmt(b[k])+'</small></div>').join("");
+ el("summary").textContent=names[current]+" 的模拟加速比为 "+b.speedup.toFixed(4)+"×。计时结束时工作区尚未交给内存后端的更新行从 "+fmt(a.arena_unsent_end)+" 行变为 "+fmt(b.arena_unsent_end)+" 行。";
+ el("overview").innerHTML=Object.entries(names).map(([c,title])=>{
+   const [l,r]=pair(c);
+   return '<tr'+(current===c?' class="selected"':'')+'><td>'+title+'</td>'+series.slice(0,4).map(([k])=>'<td class="'+cls(l[k],r[k])+'">'+pct(l[k],r[k])+'</td>').join("")+'</tr>';
+ }).join("");
+ el("offers").textContent=fmt(b.migration_started)+" 笔迁移中，"+fmt(b.migration_accepted)+" 笔成功，"+fmt(b.migration_kept)+" 笔因读者全部退出而保留原责任。共发起 "+fmt(b.migration_attempts)+" 次探测，收到 "+fmt(b.migration_rejected)+" 次拒绝，改选了 "+fmt(b.migration_retries)+" 次。";
+ el("strip").innerHTML=fate.map(([k,title,color])=>'<i style="--color:'+color+';width:'+100*b[k]/Math.max(b.migration_accepted,1)+'%"></i>').join("");
+ el("fate").innerHTML=fate.map(([k,title,color])=>'<span style="--color:'+color+'">'+title+' '+fmt(b[k])+'</span>').join("");
+ el("cost").textContent="Home 平均等待 "+(b.migration_cycles||0)+" 周期，含重试。"+fmt(b.migration_cross_attempts)+" 次探测跨路，"+fmt(b.migration_cross_owners)+" 次接管改变了脏主所在的 Socket。退出核的替换缓冲区平均占用时间从 "+fmt(a.owner_tbe_cycles)+" 周期变为 "+fmt(b.owner_tbe_cycles)+" 周期。";
+ el("writes").innerHTML=[a,b].map((r,i)=>'<tr><td>'+(i?'Owned + 迁移':'Owned')+'</td>'+["owner_writes","victim_writes","writes","write_merges","write_insertions","dram_write_bursts"].map(k=>'<td>'+fmt(r[k])+'</td>').join("")+'</tr>').join("");
+ el("queue").textContent=[a,b].map((r,i)=>(i?"Owned + 迁移":"Owned")+" 写队列从 "+fmt(r.wrq_start)+" 项变为 "+fmt(r.wrq_end)+" 项。").join(" ");
+ el("metrics").innerHTML=series.map(([k,title])=>{
+   const x=a[k],y=b[k],m=Math.max(x,y,1);
+   return '<div class="metric"><span>'+title+'</span><div aria-hidden="true"><i style="width:'+100*x/m+'%"></i><i style="width:'+100*y/m+'%"></i></div><span class="val">'+fmt(x)+' → '+fmt(y)+'</span><span class="diff '+cls(x,y)+'">'+pct(x,y)+'</span></div>';
+ }).join("");
+}
+for(const [k,v] of Object.entries(names)){
+ const b=document.createElement("button");b.value=k;b.textContent=v;b.onclick=()=>{current=k;draw()};el("cases").append(b);
+}
+el("index").onchange=draw;draw();
+</script>
+</html>

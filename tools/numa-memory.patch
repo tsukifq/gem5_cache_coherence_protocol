@@ -1,0 +1,48 @@
+diff --git a/configs/ruby/Ruby.py b/configs/ruby/Ruby.py
+--- a/configs/ruby/Ruby.py
++++ b/configs/ruby/Ruby.py
+@@ -283,7 +283,10 @@ def create_system(
+     # Connect the system port for loading of binaries etc
+     system.system_port = system.sys_port_proxy.in_ports
+ 
+-    setup_memory_controllers(system, ruby, dir_cntrls, options)
++    setup_memory = getattr(
++        topology, "setup_memory_controllers", setup_memory_controllers
++    )
++    setup_memory(system, ruby, dir_cntrls, options)
+ 
+     # Connect the cpu sequencers and the piobus
+     if piobus != None:
+diff --git a/configs/common/FileSystemConfig.py b/configs/common/FileSystemConfig.py
+--- a/configs/common/FileSystemConfig.py
++++ b/configs/common/FileSystemConfig.py
+@@ -119,6 +119,10 @@ def config_filesystem(system, options=None):
+     if hasattr(options, "l2_size"):
+         l2_size = toMemorySize(options.l2_size) / kibi
+ 
++    dual = getattr(options, "num_sockets", 1) == 2
++    if dual:
++        cpus.sort(key=lambda cpu: int(cpu.cpu_id))
++
+     for i, cpu in enumerate(cpus):
+         one_cpu = (
+             "processor       : {proc}\n"
+@@ -129,7 +133,7 @@ def config_filesystem(system, options=None):
+             + "stepping        : 0\n"
+             + "cpu MHz         : {clock:0.3f}\n"
+             + "cache size:     : {l2_size}K\n"
+-            + "physical id     : 0\n"
++            + "physical id     : {socket}\n"
+             + "siblings        : {num_cpus}\n"
+             + "core id         : {proc}\n"
+             + "cpu cores       : {num_cpus}\n"
+@@ -143,7 +147,8 @@ def config_filesystem(system, options=None):
+         )
+         one_cpu = one_cpu.format(
+             proc=i,
+-            num_cpus=len(cpus),
++            socket=int(cpu.socket_id) if dual else 0,
++            num_cpus=len(cpus) // 2 if dual else len(cpus),
+             # Note: it would be nice to use cpu.clock, but it hasn't
+             # been finalized yet since m5.instantiate() isn't done.
+             clock=cpu_clock,

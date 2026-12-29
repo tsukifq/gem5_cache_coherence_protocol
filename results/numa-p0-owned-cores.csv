@@ -1,0 +1,49 @@
+case,core,loop,successes,retries,max_retries,max_cycles,retry_counts
+downgrade,0,read,32,0,0,120,0=32
+downgrade,0,ticket,8,14,11,4677,0=6 3=1 11=1
+downgrade,1,read,32,0,0,109,0=32
+downgrade,1,ticket,8,4,1,659,0=4 1=4
+downgrade,2,read,32,0,0,120,0=32
+downgrade,2,ticket,8,17,13,5439,0=4 1=2 2=1 13=1
+downgrade,3,read,32,0,0,107,0=32
+downgrade,3,ticket,8,16,14,5344,0=6 2=1 14=1
+downgrade,4,read,32,0,0,120,0=32
+downgrade,4,ticket,8,14,7,2273,0=4 1=2 5=1 7=1
+downgrade,5,read,32,0,0,109,0=32
+downgrade,5,ticket,8,4,1,708,0=4 1=4
+downgrade,6,read,32,0,0,121,0=32
+downgrade,6,ticket,8,8,4,1455,0=5 1=1 3=1 4=1
+downgrade,7,read,32,0,0,117,0=32
+downgrade,7,ticket,8,10,4,1500,0=4 1=1 2=1 3=1 4=1
+slow,0,read,128,0,0,283,0=128
+slow,0,ticket,32,46,30,29797,0=27 1=2 6=1 8=1 30=1
+slow,1,read,128,0,0,184,0=128
+slow,1,ticket,32,41,12,12035,0=24 1=2 2=2 4=1 8=1 11=1 12=1
+slow,2,read,128,0,0,281,0=128
+slow,2,ticket,32,36,13,13564,0=24 1=2 2=1 3=1 4=1 5=1 7=1 13=1
+slow,3,read,128,0,0,188,0=128
+slow,3,ticket,32,49,27,27996,0=29 3=1 19=1 27=1
+slow,4,read,128,0,0,282,0=128
+slow,4,ticket,32,23,8,5591,0=26 1=2 2=1 5=1 6=1 8=1
+slow,5,read,128,0,0,188,0=128
+slow,5,ticket,32,39,8,5603,0=21 1=2 2=3 3=1 4=2 5=1 7=1 8=1
+slow,6,read,128,0,0,281,0=128
+slow,6,ticket,32,34,18,11988,0=25 1=1 2=3 3=1 6=1 18=1
+slow,7,read,128,0,0,188,0=128
+slow,7,ticket,32,43,17,8258,0=22 1=4 2=2 5=2 8=1 17=1
+pressure,0,read,32,0,0,67,0=32
+pressure,0,ticket,8,11,5,1389,0=5 3=2 5=1
+pressure,1,read,32,0,0,82,0=32
+pressure,1,ticket,8,10,6,1081,0=5 1=1 3=1 6=1
+pressure,2,read,32,0,0,67,0=32
+pressure,2,ticket,8,15,4,1149,0=3 2=2 3=1 4=2
+pressure,3,read,32,0,0,71,0=32
+pressure,3,ticket,8,4,3,527,0=6 1=1 3=1
+pressure,4,read,32,0,0,64,0=32
+pressure,4,ticket,8,18,9,2172,0=6 9=2
+pressure,5,read,32,0,0,68,0=32
+pressure,5,ticket,8,15,6,1165,0=3 1=1 2=1 3=2 6=1
+pressure,6,read,32,0,0,64,0=32
+pressure,6,ticket,8,6,3,699,0=6 3=2
+pressure,7,read,32,0,0,69,0=32
+pressure,7,ticket,8,17,9,1679,0=4 1=1 2=1 5=1 9=1

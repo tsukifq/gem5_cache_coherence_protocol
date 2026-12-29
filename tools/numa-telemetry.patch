@@ -1,0 +1,60 @@
+--- a/src/mem/ruby/slicc_interface/AbstractController.cc
++++ b/src/mem/ruby/slicc_interface/AbstractController.cc
+@@ -40,6 +40,9 @@
+ 
+ #include "mem/ruby/slicc_interface/AbstractController.hh"
+ 
++#if defined(PROTOCOL_MESI_Ex) || defined(PROTOCOL_MESI_Three_Level)
++#include "debug/NumaTransactions.hh"
++#endif
+ #include "debug/RubyQueue.hh"
+ #include "mem/ruby/network/Network.hh"
+ #include "mem/ruby/protocol/MemoryMsg.hh"
+@@ -303,6 +306,13 @@
+         scheduleEvent(Cycles(1));
+         recvTimingResp(pkt);
+     } else if (memoryPort.sendTimingReq(pkt)) {
++#if defined(PROTOCOL_MESI_Ex) || defined(PROTOCOL_MESI_Three_Level)
++        // Count only accepted requests. Native reads carry their LLC id.
++        DPRINTFR(NumaTransactions, "PORT %llu %d %#x %d %d\n",
++                 curTick(), m_version, mem_msg->m_addr,
++                 int(mem_msg->m_Type == MemoryRequestType_MEMORY_READ),
++                 mem_msg->m_Sender.num);
++#endif
+         mem_queue->dequeue(clockEdge());
+         // Since the queue was popped the controller may be able
+         // to make more progress. Make sure it wakes up
+--- a/src/mem/ruby/network/simple/Throttle.cc
++++ b/src/mem/ruby/network/simple/Throttle.cc
+@@ -44,6 +44,10 @@
+ 
+ #include "base/cast.hh"
+ #include "base/cprintf.hh"
++#if defined(PROTOCOL_MESI_Ex) || defined(PROTOCOL_MESI_Three_Level)
++#include "debug/NumaTransactions.hh"
++#include "mem/ruby/protocol/ResponseMsg.hh"
++#endif
+ #include "debug/RubyNetwork.hh"
+ #include "mem/ruby/network/MessageBuffer.hh"
+ #include "mem/ruby/network/Network.hh"
+@@ -208,6 +212,20 @@
+             uint32_t total_size =
+                 Network::MessageSizeType_to_int(net_msg_ptr->getMessageSize());
+             throttleStats.total_msg_bytes += total_size;
++#if defined(PROTOCOL_MESI_Ex) || defined(PROTOCOL_MESI_Three_Level)
++            // DualSocket hubs 0/1 use output 0 for their peer. Count one
++            // packet here even if a multicast will split at the far hub.
++            if (DTRACE(NumaTransactions) && m_switch_id < 2 && m_node == 0) {
++                bool peer = false;
++                if (auto *resp = dynamic_cast<ResponseMsg *>(net_msg_ptr)) {
++                    peer = resp->m_Sender.type == MachineType_L1Cache &&
++                        resp->getDestination().smallestElement().type ==
++                            MachineType_L1Cache;
++                }
++                DPRINTFR(NumaTransactions, "LINK %llu %d %d %u %d\n",
++                         curTick(), m_switch_id, vnet, total_size, int(peer));
++            }
++#endif
+             total_size -=
+                 Network::MessageSizeType_to_int(MessageSizeType_Control);
+             throttleStats.total_data_msg_bytes += total_size;

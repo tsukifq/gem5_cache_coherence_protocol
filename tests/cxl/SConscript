@@ -1,0 +1,21 @@
+Import('*')
+
+if env['CONF']['PROTOCOL'] in ('MESI_Ex', 'MESI_Three_Level'):
+    DebugFlag('TierRequests')
+    DebugFlag('ServerArena')
+    DebugFlag('NumaTransactions')
+    if env['CONF']['USE_RISCV_ISA']:
+        SimObject('MESIExPageDriver.py', sim_objects=['MESIExPageDriver'])
+        Source('MESIExPageDriver.cc')
+
+if env['CONF']['PROTOCOL'] == 'MESI_Ex':
+    DebugFlag('NumaVersions')
+    SimObject('MESIExTester.py', sim_objects=['MESIExTester'])
+    Source('MESIExTester.cc')
+    if env['CONF']['USE_RISCV_ISA']:
+        SimObject('MESIExDevice.py', sim_objects=['MESIExDevice'])
+        Source('MESIExDevice.cc')
+        SimObject('CXLController.py', sim_objects=['CXLController'])
+        Source('CXLController.cc')
+        SimObject('CXLSweep.py', sim_objects=['CXLSweep'])
+        Source('CXLSweep.cc')

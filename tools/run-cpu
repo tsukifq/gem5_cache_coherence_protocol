@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+gem5="$root/.build/gem5"
+bin="$gem5/build/RISCV_MESI_Ex/gem5.debug"
+workload=coherence
+mode_flag=false
+for opt in "$@"; do
+    if [[ "$opt" == --memory-mode=mixed || ( "$mode_flag" == true && "$opt" == mixed ) ]]; then
+        workload=cxl_mixed
+        break
+    elif [[ "$opt" == --numa-test ]]; then
+        workload=numa
+    elif [[ "$opt" == --cxl-multi ]]; then
+        workload=cxl_multi
+    elif [[ "$opt" == --cxl-device && "$workload" == coherence ]]; then
+        workload=cxl
+    fi
+    mode_flag=false
+    if [[ "$opt" == --memory-mode ]]; then mode_flag=true; fi
+done
+guest="$root/.build/$workload-rv64"
+if [[ ! -x "$bin" ]]; then
+    echo "Build the simulator first with ./tools/build riscv" >&2
+    exit 1
+fi
+if [[ ! -f "$guest" || "$root/tests/cpu/$workload.c" -nt "$guest" ||
+      ( "$workload" == cxl_mixed && ( "$root/tests/cpu/cxl_multi.c" -nt "$guest" ||
+        "$root/tests/cpu/cxl_mixed.h" -nt "$guest" ) ) ]]; then
+    "$root/tools/build-workload" "$workload"
+fi
+opts=(-d "${OUTDIR:-$root/m5out/cpu}")
+if [[ -n "${DEBUG_FLAGS:-}" ]]; then
+    opts+=(--debug-flags="$DEBUG_FLAGS" --debug-file=cpu.trace)
+fi
+exec "$bin" "${opts[@]}" "$gem5/configs/example/mesi_ex_cpu.py" --binary "$guest" "$@"

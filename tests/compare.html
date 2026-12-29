@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MESI_Three_Level 与 MESI_Ex · 多核性能和一致性流量</title>
+<style>
+* { box-sizing: border-box }
+:root {
+  --ink: #172e40;
+  --sub: #506779;
+  --rule: #d9e2e8;
+  --native: #425d85;
+  --ex: #087565;
+}
+body {
+  margin: 0;
+  font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  background: #f4f7f8;
+}
+main { max-width: 1140px; margin: auto; padding: 36px 24px }
+header { border-top: 4px solid var(--ex); padding: 16px 0 4px }
+.kicker { color: var(--ex); font-weight: 700; font-size: 13px; letter-spacing: .06em }
+h1, h2, h3 { margin: 0; line-height: 1.35 }
+h1 { font-size: clamp(25px, 4vw, 36px); margin: 7px 0; letter-spacing: -.025em }
+h2 { font-size: 20px }
+h3 { font-size: 16px }
+p { margin: 5px 0; color: var(--sub) }
+section { margin: 16px 0; padding: 22px 24px; background: white; border: 1px solid var(--rule); border-radius: 12px }
+.heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px }
+.controls { display: flex; background: #edf2f4; padding: 3px; border-radius: 8px; gap: 2px }
+button, select { font: inherit; color: inherit; background: transparent; font-size: 14px; cursor: pointer; border-radius: 6px; padding: 5px 11px; border: 0 }
+button:hover { background: #dae6ec }
+button[aria-pressed=true] { background: var(--ink); color: white }
+select { border: 1px solid #b5c4cd; margin-left: 6px }
+.note, label, footer { font-size: 13px; color: var(--sub) }
+.note { margin-top: 10px }
+.scroll { overflow-x: auto }
+table { font-size: 14px; width: 100%; text-align: right; border-collapse: collapse; white-space: nowrap }
+th, td { padding: 8px; border-bottom: 1px solid var(--rule) }
+th { font-weight: 600 }
+thead th { font-size: 13px; color: var(--sub); padding-top: 6px; padding-bottom: 6px }
+.summary { margin-top: 14px }
+.summary tr:first-child th[colspan] { text-align: center; background: #f4f7f9 }
+.summary .group { border-left: 1px solid var(--rule) }
+.summary th[scope=row], .summary th[rowspan]:first-child { text-align: left }
+.summary tbody tr:hover { background: #f5f9fa }
+.native { color: var(--native) }
+.ex { color: var(--ex) }
+.change { font-weight: 600 }
+.checksum { color: var(--sub); font: 12px/1.5 ui-monospace, monospace }
+.mismatch { color: #983b18; background: #fff4e9 }
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px 40px; margin-top: 20px }
+.grid table { table-layout: fixed }
+.grid th:first-child { width: 13%; text-align: left; padding-left: 0 }
+.grid :is(td, th):last-child { width: 23%; padding-right: 0 }
+.grid td { position: relative; padding-bottom: 10px }
+.grid td::after { content: ""; position: absolute; bottom: 2px; left: 6px; width: calc((100% - 14px) * var(--fraction, 0)); border-bottom: 4px solid currentColor }
+.grid tr.selected { background: #f0f5f7 }
+.grid tr.selected th { box-shadow: inset 3px 0 var(--ink); padding-left: 7px }
+footer { margin: 20px 0 }
+footer strong { color: var(--ink) }
+@media screen {
+  .summary tr.filtered { display: none }
+}
+@media (max-width: 900px) {
+  .grid { grid-template-columns: minmax(0, 1fr) }
+  main { padding: 22px 12px }
+  section { padding: 16px 12px }
+  .summary th[scope=row] { background: white; position: sticky; left: 0 }
+  button { padding: 6px 9px }
+}
+@media (max-width: 480px) {
+  .grid table, .grid thead th { font-size: 12px }
+  .grid td, .grid th { padding-inline: 3px }
+  .grid :is(td, th):last-child { width: 25% }
+  .grid tr.selected th { padding-left: 4px }
+}
+@media print {
+  @page { margin: 12mm }
+  body { background: white; font-size: 9pt }
+  main, section { padding: 0 }
+  header { padding: 8px 0 0 }
+  h1 { font-size: 18pt }
+  h2 { font-size: 13pt }
+  h3 { font-size: 11pt }
+  .controls, label { display: none }
+  section { border: 0; margin: 12px 0 }
+  .scroll { overflow: visible }
+  table, thead th, .checksum { font-size: 8pt }
+  th, td, thead th { padding: 4px 2px }
+  tr, article, footer { break-inside: avoid }
+  .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 22px }
+  .grid tr.selected th { box-shadow: none; padding-left: 0 }
+  .grid tr.selected { background: none }
+  .note, footer { font-size: 9pt }
+  #scaling { break-before: page }
+}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="kicker">gem5 v23.1　/　RiscvO3CPU　/　普通内存</div>
+    <h1>三级缓存的多核性能与一致性流量</h1>
+    <p>以原生 <strong class="native">MESI_Three_Level</strong> 为基准，对比 <strong class="ex">MESI_Ex</strong> 在相同工作量和核心数下的表现。</p>
+  </header>
+  <noscript>请启用 JavaScript 查看本地数据和图表。</noscript>
+  <section>
+    <div class="heading">
+      <h2>并行区间耗时与消息数</h2>
+      <div class="controls" id="cores" role="group" aria-label="核心数"></div>
+    </div>
+    <div class="scroll">
+      <table class="summary" aria-label="两种协议的模拟时间、消息数与结果校验和">
+        <thead>
+          <tr>
+            <th rowspan="2">负载</th><th rowspan="2">核数</th>
+            <th class="group" colspan="3">模拟时间（µs）</th>
+            <th class="group" colspan="3">核心侧一致性消息（条）</th>
+            <th class="group" rowspan="2">结果校验和</th>
+          </tr>
+          <tr>
+            <th class="group native">原生</th><th class="ex">Ex</th><th>变化</th>
+            <th class="group native">原生</th><th class="ex">Ex</th><th>变化</th>
+          </tr>
+        </thead>
+        <tbody id="summary"></tbody>
+      </table>
+    </div>
+    <p class="note">变化 =（Ex − 原生）÷ 原生 × 100%。负值表示减少，原生值为零时显示“—”。同一对结果的校验和相同时只列一次。</p>
+  </section>
+  <section id="scaling">
+    <div class="heading">
+      <h2 id="title" aria-live="polite"></h2>
+      <label>对照指标<select id="metric"></select></label>
+    </div>
+    <p class="note" id="detail"></p>
+    <div id="charts" class="grid"></div>
+    <p class="note">每个负载的条形从零开始，两种协议共用该负载的最大值作为刻度。跨负载比较请看数值。</p>
+  </section>
+  <footer>
+    <p><strong>配置</strong>　1 GHz，每核 L0 指令和数据缓存各 4 KiB、统一 L1 为 8 KiB，共享 L2 为 32 KiB。缓存行 64 B，DDR3-1600 地址范围 64 MiB，未启用 CXL。</p>
+    <p><strong>统计范围</strong>　只统计 workbegin 至 workend 的并行区间。核心侧消息按接收端实际消费计数，去除重复，排除内存目录通信。私有 L1 收发字节分方向统计，同一条核间消息可能同时出现在两侧。</p>
+    <p><strong>解释限制</strong>　原生 L2 经片上网络访问内存目录，Ex 的 Home 与内存目录直连。后端路径也会影响时延和网络占用，性能差异不能单独归因于排他性。</p>
+  </footer>
+</main>
+<script type="application/json" id="data">__ROWS__</script>
+<script>
+"use strict";
+const rows = JSON.parse(document.getElementById("data").textContent);
+const workloads = {blackscholes: "Black-Scholes", lu: "稠密 LU", radix: "基数排序", jacobi: "二维 Jacobi"};
+const counts = [1, 2, 4, 8];
+const metrics = {
+  us: ["模拟时间（µs）", "并行工作区间的模拟耗时，包含线程间同步和等待时间。", 3],
+  messages: ["核心侧一致性消息（条）", "按接收端消费计数，排除内存目录通信。", 0],
+  inv: ["失效请求（条）", "私有 L1 实际消费的失效请求，含替换回收和接收时已失效的请求。", 0],
+  inv_already_i: ["接收时已处于 I 的失效请求（条）", "失效请求的子集，接收方已经不持有有效副本。", 0],
+  llc_replacements_sending_inv: ["触发失效的 LLC 替换（次）", "原生 LLC 在 SS 或 MT 状态下替换缓存行，可能向多个私有缓存发送失效。Ex 淘汰本地 victim 行时不触发此类失效。", 0],
+  fwd_gets: ["转发 GETS（条）", "向持有者转发的共享读请求。", 0],
+  fwd_getx: ["转发 GETX（条）", "向持有者转发的独占请求。", 0],
+  l1_in_bytes: ["L1 接收量（B）", "各私有 L1 接收端口的字节数之和。", 0],
+  l1_out_bytes: ["L1 发送量（B）", "各私有 L1 发送端口的字节数之和。", 0],
+  l1_put_data: ["L1 发出的整行回收包（个）", "请求通道中携带 64 B 数据的 PUTX 包。在 Ex 中，干净行也可能携带数据。", 0],
+  llc_unblocks: ["LLC 收到的解除阻塞消息（条）", "私有层完成授权后发送的 UNBLOCK 和 EXCLUSIVE_UNBLOCK。", 0],
+  dram_bytes: ["DRAM 读写总量（B）", "DRAM 接口实际读写的字节数之和，计时结束时不强制回写。", 0],
+  dram_read_bytes: ["DRAM 读取量（B）", "并行区间内从 DRAM 读取的字节数。", 0],
+  dram_write_bytes: ["DRAM 写入量（B）", "并行区间内写入 DRAM 的字节数，结束时不额外冲刷缓存。", 0],
+  mean_ipc: ["每核平均 IPC", "各核提交指令总数除以核数及区间周期数，包含自旋等待。", 4]
+};
+const summary = document.getElementById("summary");
+const charts = document.getElementById("charts");
+const selector = document.getElementById("metric");
+const controls = document.getElementById("cores");
+let selected = 8;
+
+function add(parent, tag, text, css = "") {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  node.className = css;
+  parent.append(node);
+  return node;
+}
+function pair(workload, cores) {
+  return ["MESI_Three_Level", "MESI_Ex"].map(protocol =>
+    rows.find(r => r.protocol === protocol && r.workload === workload && r.cores === cores)
+  );
+}
+function change(a, b) {
+  if (!a) return "—";
+  const percent = (b - a) / a * 100;
+  if (percent === 0) return "0.00%";
+  const absolute = Math.abs(percent);
+  if (absolute < .01) return percent > 0 ? "↑ <0.01%" : "↓ <0.01%";
+  return (percent > 0 ? "+" : "−") + absolute.toFixed(2) + "%";
+}
+function comparison(tr, key, native, ex, maximum) {
+  const digits = metrics[key][2];
+  const format = n => n.toLocaleString("en-US", {minimumFractionDigits: digits, maximumFractionDigits: digits});
+  const a = native[key], b = ex[key];
+  const left = add(tr, "td", format(a), "native group");
+  const right = add(tr, "td", format(b), "ex");
+  if (maximum > 0) {
+    left.style.setProperty("--fraction", a / maximum);
+    right.style.setProperty("--fraction", b / maximum);
+  }
+  add(tr, "td", change(a, b), "change");
+}
+for (const [key, name] of Object.entries(workloads)) {
+  for (const n of counts) {
+    const [native, ex] = pair(key, n);
+    const tr = summary.insertRow();
+    tr.dataset.cores = n;
+    add(tr, "th", name).scope = "row";
+    add(tr, "td", n);
+    comparison(tr, "us", native, ex);
+    comparison(tr, "messages", native, ex);
+    if (native.checksum === ex.checksum) {
+      add(tr, "td", native.checksum, "group checksum");
+    } else {
+      const cell = add(tr, "td", "", "group checksum mismatch");
+      add(cell, "div", "原生 " + native.checksum);
+      add(cell, "div", "Ex " + ex.checksum);
+    }
+  }
+}
+function draw() {
+  const key = selector.value;
+  document.getElementById("title").textContent = "各核数对照 · " + metrics[key][0];
+  document.getElementById("detail").textContent = metrics[key][1];
+  charts.replaceChildren();
+  for (const [workload, name] of Object.entries(workloads)) {
+    const article = add(charts, "article", "");
+    add(article, "h3", name);
+    const table = add(article, "table", "");
+    table.setAttribute("aria-label", name + " " + metrics[key][0]);
+    const header = table.createTHead().insertRow();
+    add(header, "th", "核数");
+    add(header, "th", "原生", "native");
+    add(header, "th", "Ex", "ex");
+    add(header, "th", "变化");
+    const body = table.createTBody();
+    const maximum = Math.max(...rows.filter(r => r.workload === workload).map(r => r[key]));
+    for (const n of counts) {
+      const tr = body.insertRow();
+      if (n === selected) tr.className = "selected";
+      add(tr, "th", n).scope = "row";
+      comparison(tr, key, ...pair(workload, n), maximum);
+    }
+  }
+}
+function selectCores(n) {
+  selected = n;
+  for (const button of controls.children) {
+    button.setAttribute("aria-pressed", Number(button.dataset.cores) === selected);
+  }
+  for (const row of summary.rows) {
+    row.className = selected && Number(row.dataset.cores) !== selected ? "filtered" : "";
+  }
+  draw();
+}
+for (const [key, [name]] of Object.entries(metrics)) {
+  add(selector, "option", name).value = key;
+}
+for (const n of [...counts, 0]) {
+  const button = add(controls, "button", n ? n + " 核" : "全部");
+  button.dataset.cores = n;
+  button.addEventListener("click", () => selectCores(n));
+}
+selector.addEventListener("change", draw);
+selectCores(selected);
+</script>
+</body>
+</html>

@@ -1,0 +1,5 @@
+policy,cycles,lines,llc_evictions,cxl_dirty_downgrades,cxl_migrated,cxl_rejected_cold,cxl_shared_wb,dram_displaces_cxl,cxl_displaces_dram,dram_verified_writes,cxl_verified_writes,guest_sha256
+owned,47730,256,652,30,0,0,8,128,192,256,234,458e1af53f0dda2cbbd1e693d657f8601308d571f867681cffdc5321e70f668c
+migrate,47730,256,652,30,8,0,0,128,192,256,226,458e1af53f0dda2cbbd1e693d657f8601308d571f867681cffdc5321e70f668c
+selective,47730,256,652,30,8,0,0,128,192,256,226,458e1af53f0dda2cbbd1e693d657f8601308d571f867681cffdc5321e70f668c
+lru,47730,256,652,30,3,5,5,128,192,256,231,458e1af53f0dda2cbbd1e693d657f8601308d571f867681cffdc5321e70f668c

@@ -1,0 +1,31 @@
+--- a/src/mem/ruby/system/Sequencer.cc
++++ b/src/mem/ruby/system/Sequencer.cc
+@@ -52,6 +52,9 @@
+ #include "debug/RubyHitMiss.hh"
+ #include "debug/RubySequencer.hh"
+ #include "debug/RubyStats.hh"
++#if defined(PROTOCOL_MESI_Ex) || defined(PROTOCOL_MESI_Three_Level)
++#include "debug/TierRequests.hh"
++#endif
+ #include "mem/packet.hh"
+ #include "mem/ruby/profiler/Profiler.hh"
+ #include "mem/ruby/protocol/PrefetchBit.hh"
+@@ -682,6 +685,18 @@
+     Addr request_address(pkt->getAddr());
+     RubyRequestType type = srequest->m_type;
+ 
++#if defined(PROTOCOL_MESI_Ex) || defined(PROTOCOL_MESI_Three_Level)
++    // Observe completed O3 data packets, including merged requests. The
++    // offline checker selects the declared array bounds and work markers.
++    if (DTRACE(TierRequests) && pkt->req->hasVaddr() &&
++        pkt->req->getVaddr() >= 0x40000000 &&
++        pkt->req->getVaddr() < 0x40030000) {
++        DPRINTFR(TierRequests, "TIER %llu %llu %d %#x %#x %d %d %d\n",
++                 curTick(), srequest->issue_time * clockPeriod(), m_version,
++                 pkt->req->getVaddr(), request_address, pkt->getSize(),
++                 int(pkt->isWrite()), int(was_coalesced));
++    }
++#endif
+     if (was_coalesced) {
+         // Notify the controller about a coalesced request so it can properly
+         // account for it in its hit/miss stats and/or train prefetchers

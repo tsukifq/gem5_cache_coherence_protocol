@@ -1,0 +1,50 @@
+diff --git a/configs/ruby/Ruby.py b/configs/ruby/Ruby.py
+index e427a39..7576bd4 100644
+--- a/configs/ruby/Ruby.py
++++ b/configs/ruby/Ruby.py
+@@ -39,6 +39,8 @@
+ 
+ import math
+ 
++from importlib import import_module
++
+ import m5
+ from m5.defines import buildEnv
+ from m5.objects import *
+@@ -126,8 +128,7 @@ def define_options(parser):
+     )
+ 
+     protocol = buildEnv["PROTOCOL"]
+-    exec(f"from . import {protocol}")
+-    eval(f"{protocol}.define_options(parser)")
++    import_module(f".{protocol}", __package__).define_options(parser)
+     Network.define_options(parser)
+ 
+ 
+@@ -213,8 +214,8 @@ def create_topology(controllers, options):
+     found in configs/topologies/BaseTopology.py
+     This is a wrapper for the legacy topologies.
+     """
+-    exec(f"import topologies.{options.topology} as Topo")
+-    topology = eval(f"Topo.{options.topology}(controllers)")
++    module = import_module(f"topologies.{options.topology}")
++    topology = getattr(module, options.topology)(controllers)
+     return topology
+ 
+ 
+@@ -247,12 +248,10 @@ def create_system(
+         cpus = system.cpu
+ 
+     protocol = buildEnv["PROTOCOL"]
+-    exec(f"from . import {protocol}")
++    module = import_module(f".{protocol}", __package__)
+     try:
+-        (cpu_sequencers, dir_cntrls, topology) = eval(
+-            "%s.create_system(options, full_system, system, dma_ports,\
+-                                    bootmem, ruby, cpus)"
+-            % protocol
++        (cpu_sequencers, dir_cntrls, topology) = module.create_system(
++            options, full_system, system, dma_ports, bootmem, ruby, cpus
+         )
+     except:
+         print(f"Error: could not create sytem for ruby protocol {protocol}")

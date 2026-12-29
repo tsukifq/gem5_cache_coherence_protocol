@@ -1,0 +1,4 @@
+case,rounds,link_cycles,depth,credits,cycles,payloads,dma,dma_peak,bi,bi_peak,bi_retry,blocked,out_of_order,cxl_c2c,cxl_bi_during_c2c,dram_sc_success,cxl_sc_failure,cxl_sc_bi_peak,dram_arena_checks,dram_adoptions,dram_cold,dram_fallback,dram_repeat,dram0_reads,dram0_writes,dram1_reads,dram1_writes,device_reads,device_writes,min_stream_stores
+standard,64,20,8,64,95067,1112,1293,8,353,8,30,0,640,858,4,8,8,8,156,8,8,6,0,490,35,14,2,652,1564,24
+deep,64,80,16,64,99474,1112,1331,16,123,16,0,0,436,848,0,8,8,8,156,9,8,6,0,490,35,14,2,455,1322,7
+backpressure,32,60,16,3,125867,600,799,3,439,3,111,553,199,1007,29,8,8,3,156,8,8,6,0,490,35,14,2,827,1232,81

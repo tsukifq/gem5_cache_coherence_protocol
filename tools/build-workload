@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Build the pthread workload for Linux/RV64, even on a non-Linux host.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+mkdir -p .build
+if [[ -n "${RISCV_CC:-}" ]]; then
+    cc=("$RISCV_CC" -march=rv64gc -mabi=lp64d)
+elif command -v riscv64-linux-musl-gcc >/dev/null; then
+    cc=(riscv64-linux-musl-gcc -march=rv64gc -mabi=lp64d)
+else
+    zig="$root/.build/toolchain/ziglang/zig"
+    if [[ ! -x "$zig" ]]; then
+        if ! command -v uv >/dev/null; then
+            echo "Install uv for Zig or set RISCV_CC to a Linux/RV64 cross compiler." >&2
+            exit 1
+        fi
+        export UV_CACHE_DIR="$root/.build/uv-cache"
+        uv pip install --target "$root/.build/toolchain" 'ziglang==0.13.0'
+    fi
+    export ZIG_GLOBAL_CACHE_DIR="$root/.build/zig-cache"
+    export ZIG_LOCAL_CACHE_DIR="$root/.build/zig-local"
+    cc=("$zig" cc -target riscv64-linux-musl -mcpu=generic_rv64+m+a+f+d+c)
+fi
+cc+=(-O2 -std=c11 -Wall -Wextra -Werror -static -pthread)
+case "${1:-coherence}" in
+    numa_lru_cxl)
+        exec "${cc[@]}" -DMIXED_MEMORY -DDUAL_CXL tests/cpu/cxl_multi.c -o .build/numa_lru_cxl-rv64 ;;
+    cxl_mixed)
+        exec "${cc[@]}" -DMIXED_MEMORY tests/cpu/cxl_multi.c -o .build/cxl_mixed-rv64 ;;
+    numa_p0_xor)
+        out="$root/.build/numa-migration/p0"
+        mkdir -p "$out"
+        exec "${cc[@]}" -DP0_L1_XOR_INDEX tests/cpu/numa_p0.c -o "$out/numa_p0_xor-rv64" ;;
+    numa_bi_writers|numa_unified|numa_unified_llc|coherence|c2c|cxl|cxl_multi|numa|numa_p0|numa_owned|numa_owner_migration_race|numa_selective)
+        test_name=${1:-coherence}
+        exec "${cc[@]}" "tests/cpu/$test_name.c" -o ".build/$test_name-rv64" ;;
+    lu|radix|blackscholes|jacobi|tier-lu|tier-radix|tier-blackscholes|tier-jacobi|\
+    clean-lu|clean-radix|clean-blackscholes|clean-jacobi|numa-lu|numa-radix|numa-blackscholes|numa-jacobi|\
+    server-lu|server-radix|server-blackscholes|server-jacobi|server-probe|server-profile|server-p1|server-loaded|server-p1stream)
+        kernel=${1#*-}
+        if [[ "$1" == server-* ]]; then
+            cc+=(-DSERVER_BENCH -DTIER_CLEAN)
+            if [[ "$kernel" == probe || "$kernel" == profile || "$kernel" == p1 || "$kernel" == loaded || "$kernel" == p1stream ]]; then
+                cc+=(-DSERVER_PROBE)
+            fi
+        elif [[ "$1" == numa-* ]]; then
+            cc+=(-DNUMA_BENCH -DTIER_CLEAN)
+        elif [[ "$1" == clean-* ]]; then
+            cc+=(-DTIER_CLEAN)
+        fi
+        if [[ "$kernel" != "$1" ]]; then
+            cc+=(-DTIER_BENCH)
+        fi
+        if [[ "$kernel" == blackscholes ]]; then
+            python3 tools/parsec-source.py
+            cc+=(-isystem .build/parsec)
+        fi
+        exec "${cc[@]}" -I.build/gem5/include tests/cpu/bench/{driver,"$kernel"}.c \
+            .build/gem5/util/m5/src/abi/riscv/m5op.S -lm -o ".build/$1-rv64" ;;
+    *) echo "Unknown workload: $1" >&2; exit 2 ;;
+esac

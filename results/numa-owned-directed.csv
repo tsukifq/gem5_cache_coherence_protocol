@@ -1,0 +1,9 @@
+home,owner,reader,pa,path,ports,c2c,accesses,last_load_tick
+0,0,4,0xc240,OwnedAlone,R,3,25,15049000
+0,1,5,0xc2c0,LocalGetXAlone,R,2,25,15050000
+0,2,6,0xc340,PutLast,R,1,24,15427000
+0,3,7,0xc3c0,OwnerPut,RWR,2,25,14814000
+1,4,0,0x4000240,OwnedAlone,R,3,25,16745000
+1,5,1,0x40002c0,LocalGetXAlone,R,2,25,16916000
+1,6,2,0x4000340,PutLast,R,1,24,17495000
+1,7,3,0x40003c0,OwnerPut,RWR,2,25,16614000

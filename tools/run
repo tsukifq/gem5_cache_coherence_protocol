@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+gem5="$root/.build/gem5"
+bin="$gem5/build/NULL_MESI_Ex/gem5.debug"
+if [[ ! -x "$bin" ]]; then
+    echo "Build the simulator first with ./tools/build" >&2
+    exit 1
+fi
+out="${OUTDIR:-$root/m5out}"
+exec "$bin" -d "$out" --debug-flags=ProtocolTrace --debug-file=protocol.trace \
+    "$gem5/configs/example/mesi_ex.py" "$@"

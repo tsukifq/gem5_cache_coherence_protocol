@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MESI_Ex · CXL.mem 共享转发对照</title>
+<style>
+*{box-sizing:border-box}body{background:#f3f5f6;color:#182e40;margin:0;font:15px/1.6 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1120px;margin:auto;padding:36px 20px}h1,h2,p{margin:0 0 10px}h1{font-size:clamp(22px,4vw,34px);letter-spacing:-.5px}h2{font-size:19px}p,small{color:#485f70}
+header>small{letter-spacing:1px;font-weight:650;color:#096b61}.panel,article{background:white;border:1px solid #dae2e6;border-radius:12px;padding:18px;margin-top:16px}
+.controls{display:flex;gap:12px;align-items:center;flex-wrap:wrap;justify-content:space-between}select{font:inherit;border:1px solid #b8c7cf;border-radius:6px;color:#132e44;background:white;padding:6px}
+#totals{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}article{padding:14px}article strong{display:block;font-size:25px}article span{font-size:12px;color:#516a7a}
+.neg{color:#006f61}.pos{color:#a14a17}.scroll{overflow:auto}table{width:100%;border-collapse:collapse;text-align:right;white-space:nowrap}
+th,td{padding:9px 10px;border-bottom:1px solid #e2e9ec}th{font-size:13px;color:#547084}td:first-child,th:first-child{text-align:left}
+td:nth-child(4){min-width:140px;width:30%}.bars i{display:block;height:7px;background:#96aabd;margin:3px 0;border-radius:2px}.bars i+i{background:#087c70}
+.note{padding:14px 0 0;font-size:13px}#trace{display:flex;gap:5px;margin:12px 0;flex-wrap:wrap}#trace span{flex:1;min-width:110px;background:#edf4f7;border-radius:7px;padding:9px}#trace b{display:block;color:#10675e}
+@media(max-width:760px){#totals{grid-template-columns:1fr 1fr}article{margin-top:8px}.panel{padding:12px}main{padding:20px 12px}}
+</style>
+<main>
+<header><small>GEM5 v23.1　/　MESI_Ex　/　CXL.mem</small>
+<h1>共享缓存转发与设备反向失效</h1>
+<p>8 个合成主机端口和 1 个设备端口，Ruby 1 GHz。每对运行使用相同的访问序列，仅切换 S + GetS 的共享转发。</p></header>
+<div class="controls"><label>工作负载　<select id="suite"><option value="mixed">混合压力 · 9 组</option><option value="pressure">同步热点 · 4 组</option><option value="streams">独立请求流 · 4 组</option><option value="directed">定向与边界 · 8 组</option></select></label>
+<label>对比指标　<select id="metric"></select></label></div>
+<div id="totals"></div>
+<section class="panel">
+<h2 id="caption"></h2>
+<div class="scroll"><table><thead><tr><th>用例 / 单向周期</th><th>关闭</th><th>启用</th><th>灰色关闭 · 绿色启用</th><th>变化</th><th>转发</th><th>与 BI 重叠</th></tr></thead><tbody id="rows"></tbody></table></div>
+<p class="note">上方四项按组内总量计算变化。横条在每行内比较。时延和总周期均为模拟硬件周期，不含结束后的消息排空时间。P99 按每次运行单独计算。</p>
+</section>
+<section class="panel"><h2>新读者也要收到失效</h2>
+<p id="checks"></p>
+<div id="trace"><span><b>242 周期</b>开始共享转发</span><span><b>243</b>Home 暂存 BI</span><span><b>258</b>新读者收到数据</span><span><b>265</b>登记后发失效</span><span><b>285</b>收齐 3 个确认</span><span><b>305</b>设备获准写入</span><span><b>346</b>设备写完成</span></div>
+<small>时序取自单向 20 周期的 bi_forward 定向用例。CXL 消息按两个方向的逻辑事务计数，数据载荷只计 64 B 整行。片上消息按私有缓存和 Home 的接收端各计一次，多播按目标数展开。结果未做实机标定。</small>
+</section>
+</main>
+<script>
+const data = __MEASUREMENTS__;
+const pairs = data.filter((_,i)=>i%2===0).map((r,i)=>[r,data[2*i+1]]);
+const labels={elapsed_cycles:'仿真周期',cxl_messages:'CXL 双向消息',cxl_payload_bytes:'CXL 数据载荷 (B)',host_messages:'片上消息',host_bytes:'片上字节 (B)',mem_rd_shared:'MemRdShared',backend_accesses:'后端访问',bi_attempts:'BI 尝试',retry:'Retry',private_invalidations:'私有缓存失效',host_p99_cycles:'主机 P99 周期',dma_p99_cycles:'设备 P99 周期',host_max_cycles:'主机最长周期',dma_max_cycles:'设备最长周期'};
+const lookup=id=>document.getElementById(id), fmt=n=>n.toLocaleString('en-US');
+const sum=(list,key)=>list.reduce((s,r)=>s+r[key],0);
+const group=r=>r.suite==='audit'?(r.device_reads>600?'mixed':'directed'):r.suite;
+const delta=(x,y)=>x?((y>x?'+':'')+(100*(y/x-1)).toFixed(2)+'%'):(y?'—':'0%');
+const color=(x,y)=>y===x?'':(y>x?'pos':'neg');
+function draw(){
+ const selected=pairs.filter(p=>group(p[0])===lookup('suite').value);
+ const k=lookup('metric').value;
+ lookup('caption').textContent=labels[k];
+ lookup('totals').innerHTML=Object.keys(labels).slice(0,4).map(key=>{
+  const x=sum(selected.map(p=>p[0]),key),y=sum(selected.map(p=>p[1]),key);
+  return '<article>'+labels[key]+'<strong class="'+color(x,y)+'">'+delta(x,y)+'</strong><span>'+fmt(x)+' → '+fmt(y)+'</span></article>';
+ }).join('');
+ lookup('rows').innerHTML=selected.map(([a,b])=>{
+  const x=a[k],y=b[k],max=Math.max(x,y,1);
+  const bars=[x,y].map(n=>'<i style="width:'+100*n/max+'%"></i>').join('');
+  return '<tr><td>'+a.case+'</td><td>'+fmt(x)+'</td><td>'+fmt(y)+'</td><td class="bars">'+bars+'</td><td class="'+color(x,y)+'">'+delta(x,y)+'</td><td>'+fmt(b.forwards)+'</td><td>'+fmt(b.bi_overlap)+'</td></tr>';
+ }).join('');
+}
+lookup('metric').innerHTML=Object.entries(labels).map(([k,v])=>'<option value="'+k+'">'+v+'</option>').join('');
+lookup('checks').textContent='全部 '+pairs.length+' 对测试共核对 '+fmt(sum(data,'forwards'))+' 次共享转发。BI 在供数前、传输中、收数后尚未确认安装时分别到达 '+['before_data','in_flight','after_data'].map(k=>sum(data,k)).join('、')+' 次，均核对到新读者失效和最后一个确认。';
+lookup('suite').onchange=lookup('metric').onchange=draw;
+draw();
+</script>
+</html>

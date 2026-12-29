@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>双 Socket 上的 MESI 协议对比</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f6f7;color:#142e38;font:15px/1.6 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1050px;margin:auto;padding:38px 20px}
+header,nav,.key{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
+header{font-size:13px;color:#39616c}
+a{color:#115f72}
+h1{margin:14px 0 5px;font-size:clamp(23px,4vw,36px);letter-spacing:-.03em}
+h2{font-size:18px;margin:0 0 8px}
+p{margin:6px 0;color:#435c64}
+.panel{border:1px solid #d4e1e4;border-radius:16px;background:white;padding:20px;margin:20px 0}
+.key{gap:16px}
+.key span:before{content:"";display:inline-block;margin-right:6px;width:11px;height:11px;border-radius:3px}
+.native,.key span:first-child:before{background:#516490}
+.ex,.key span:last-child:before{background:#007e70}
+select{font:inherit;border:1px solid #a8bcc4;border-radius:8px;padding:7px 12px;background:#fff;color:inherit}
+#note{font-size:14px;margin:16px 0}
+.row{display:grid;grid-template-columns:132px 1fr 120px 98px;align-items:center;gap:4px 12px;padding:16px 0;border-top:1px solid #e1e9ec}
+.row strong,.row b{grid-row:span 2}
+.row b{text-align:right;color:#22576b}
+.row b.up{color:#a35018}
+.track{background:#f1f4f6;height:14px;border-radius:4px}
+.track div{height:100%;border-radius:4px}
+.value{text-align:right}
+#detail{overflow:auto}
+table{width:100%;border-collapse:collapse;white-space:nowrap}
+th,td{text-align:right;border-bottom:1px solid #dfe7e9;padding:8px 10px}
+th:first-child,td:first-child{text-align:left;padding-left:0}
+th{font-size:13px;color:#375962}
+small{color:#48656d}
+@media(max-width:650px){
+ main{padding:20px 12px}.panel{padding:14px}.row{grid-template-columns:1fr 105px;gap:5px}
+ .row strong,.row b{grid-row:auto}.row b{grid-row:1;grid-column:2}
+ .key{font-size:13px}
+}
+</style>
+<main>
+<header><span>gem5 v23.1.0.0　/　RISC-V O3　/　2 × 4 核　/　仅 DRAM</span>
+<span><a href="o3-numa.md">实验报告</a>　<a href="o3-numa.csv" download>下载 CSV</a></span></header>
+<h1>双 Socket 上的 MESI 协议对比</h1>
+<p>每路 32 KiB LLC 和 64 MiB DDR3，共享工作区按字节均分。单向跨路延迟 20 周期，带宽 16 B/周期。</p>
+<section class="panel">
+<nav><label>对比指标　<select id="metric"></select></label>
+<div class="key"><span>MESI_Three_Level</span><span>MESI_Ex</span></div></nav>
+<div aria-live="polite"><p id="note"></p><div id="chart"></div></div>
+<small>每个程序内两条柱共用一个刻度，以该组较大值为满刻度。右侧显示 MESI_Ex 相对原生的变化率，正值表示增加。</small>
+</section>
+<section class="panel">
+<h2>MESI_Ex 的跨路数据包去向</h2>
+<div id="detail"></div>
+<p>每个数据包含 64 B 缓存行和 8 B 消息头。C2C 由私有缓存直接供给另一侧的私有缓存。PUTX 是私有缓存把一整行送回远端 Home，干净行也可能产生这种流量。其余数据包括 Home 返回的数据及降级交回的数据。</p>
+</section>
+<p>8 次程序校验均通过。Jacobi 独立复跑显示原生两簇会反复交替获取同一条取指缓存行。两套协议的 LLC 寻址、目录粒度和供数路径不同，结果只适用于本次配置和输入。</p>
+</main>
+<script>
+"use strict";
+const rows = __ROWS__;
+const names = {blackscholes:"Black-Scholes",lu:"LU",radix:"Radix",jacobi:"Jacobi"};
+const metrics = {
+ cycles:["并行区间周期","仿真 CPU 频率为 1 GHz，1,000 周期对应 1 微秒。计时包括线程同步。"],
+ remote_reads:["远端内存控制器读请求","发起核与控制器分处两路。部分读由写队列转发，无需发出 DRAM 读命令。"],
+ array_remote_dram_reads:["工作区远端控制器读请求","只统计工作数组对应物理行。即使计数为零，程序仍可通过缓存访问远端地址。"],
+ code_remote_dram_reads:["可执行段远端控制器读请求","按 ELF 可执行段对应物理行分类，可能包含常量。"],
+ ifetch_invalid:["L0 在 I 态收到的取指事件","含重新取指和推测取指。事件数不能直接换算为退休指令数。"],
+ array_remote_packets:["工作区远端地址访问包数","在 Sequencer 完成的工作区远端地址访问，包含缓存命中、合并和推测请求。"],
+ link_bytes:["跨路总字节","两个方向合计，包含控制消息、数据与协议消息头。每个多播包过链路时计一次。"],
+ link_control:["跨路控制包数","每包 8 B，含请求、探测和确认。"],
+ link_data:["跨路数据包数","每包 72 B，含缓存行和协议消息头。"],
+ private_inv:["私有 L1 收到的失效请求","包括同路和跨路。按出队计数，剔除因阻塞重复触发的事件。"],
+ reads:["两路内存控制器读请求","按两侧内存控制器实际接收的读请求统计。"],
+ writes:["两路内存控制器写请求","包含两侧内存控制器接收的回写。"],
+ wrq_forwarded:["写队列供数","两侧控制器接收读请求时，从待写回数据直接供数的次数。"],
+ dram_read_bursts:["两路 DRAM 接口读突发","按 DRAM 接口实际调度的 64 B 读突发统计，包含本地和远程。"],
+ dram_write_bursts:["两路 DRAM 接口写突发","写请求可以合并或在统计窗口之外发出。两路合计，包含本地和远程。"],
+ instructions:["提交指令数","8 核合计，含同步等待。相同输入下线程等待时间可能不同。"]
+};
+const select = document.getElementById("metric");
+const fmt = n => n.toLocaleString("en-US");
+for(const [key, [title]] of Object.entries(metrics)) select.add(new Option(title,key));
+const pairs = Object.keys(names).map(name => rows.filter(r => r.workload===name));
+function display() {
+ const field = select.value;
+ document.getElementById("note").textContent=metrics[field][1];
+ document.getElementById("chart").innerHTML=pairs.map(([a,b])=>{
+  const max=Math.max(a[field],b[field],1);
+  const rate=a[field] ? (b[field]/a[field]-1)*100 : null;
+  const diff=rate===null ? "—" : (rate>0?"+":"")+rate.toFixed(2)+"%";
+  const bar=(r,kind)=>'<div class="track"><div class="'+kind+'" style="width:'+100*r[field]/max+'%"></div></div><span class="value" aria-label="'+r.protocol+' '+fmt(r[field])+'">'+fmt(r[field])+'</span>';
+  return '<div class="row"><strong>'+names[a.workload]+'</strong>'+bar(a,"native")+'<b class="'+(rate>0?"up":"")+'">'+diff+'</b>'+bar(b,"ex")+'</div>';
+ }).join("");
+}
+select.addEventListener("change",display);
+display();
+document.getElementById("detail").innerHTML=
+ '<table><thead><tr><th>程序</th><th>C2C</th><th>私有 PUTX</th><th>其余数据</th><th>数据包合计</th><th>C2C 占比</th></tr></thead><tbody>'+
+ pairs.map(([,r])=>'<tr><td>'+names[r.workload]+'</td>'+
+ [r.cross_c2c,r.cross_private_putx,r.cross_other_data,r.link_data].map(n=>'<td>'+fmt(n)+'</td>').join("")+
+ '<td>'+(100*r.cross_c2c/r.link_data).toFixed(2)+'%</td></tr>').join("")+'</tbody></table>';
+</script>
+</html>

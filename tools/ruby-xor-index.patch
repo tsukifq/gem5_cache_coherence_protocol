@@ -1,0 +1,52 @@
+--- a/src/mem/ruby/structures/RubyCache.py
++++ b/src/mem/ruby/structures/RubyCache.py
+@@ -39,6 +39,7 @@
+     assoc = Param.Int("")
+     replacement_policy = Param.BaseReplacementPolicy(TreePLRURP(), "")
+     start_index_bit = Param.Int(6, "index start, default 6 for 64-byte line")
++    xor_index = Param.Bool(False, "XOR the set bits with the next higher address bits")
+     is_icache = Param.Bool(False, "is instruction only cache")
+     block_size = Param.MemorySize(
+         "0B", "block size in bytes. 0 means default RubyBlockSize"
+--- a/src/mem/ruby/structures/CacheMemory.hh
++++ b/src/mem/ruby/structures/CacheMemory.hh
+@@ -194,6 +194,7 @@
+     int m_cache_num_set_bits;
+     int m_cache_assoc;
+     int m_start_index_bit;
++    bool m_xor_index;
+     bool m_resource_stalls;
+     int m_block_size;
+ 
+--- a/src/mem/ruby/structures/CacheMemory.cc
++++ b/src/mem/ruby/structures/CacheMemory.cc
+@@ -81,6 +81,7 @@
+     m_cache_assoc = p.assoc;
+     m_replacementPolicy_ptr = p.replacement_policy;
+     m_start_index_bit = p.start_index_bit;
++    m_xor_index = p.xor_index;
+     m_is_instruction_only_cache = p.is_icache;
+     m_resource_stalls = p.resourceStalls;
+     m_block_size = p.block_size;  // may be 0 at this point. Updated in init()
+@@ -98,6 +99,10 @@
+     assert(m_cache_num_sets > 1);
+     m_cache_num_set_bits = floorLog2(m_cache_num_sets);
+     assert(m_cache_num_set_bits > 0);
++    fatal_if(m_xor_index && (!isPowerOf2(m_cache_num_sets) ||
++             m_start_index_bit < floorLog2(m_block_size) ||
++             m_start_index_bit + 2 * m_cache_num_set_bits > int(sizeof(Addr) * 8)),
++             "XOR indexing requires power-of-two sets and two valid bit fields");
+ 
+     m_cache.resize(m_cache_num_sets,
+                     std::vector<AbstractCacheEntry*>(m_cache_assoc, nullptr));
+@@ -128,6 +133,10 @@
+ CacheMemory::addressToCacheSet(Addr address) const
+ {
+     assert(address == makeLineAddress(address));
++    // Only fold the set selector. Tags, queue keys, reservations and
++    // the address sent to the directory remain the original physical line.
++    if (m_xor_index)
++        address ^= address >> m_cache_num_set_bits;
+     return bitSelect(address, m_start_index_bit,
+                      m_start_index_bit + m_cache_num_set_bits - 1);
+ }

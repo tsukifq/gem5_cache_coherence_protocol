@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ruby 入口与访存并行度 · MESI_Ex</title>
+<style>
+:root{--ink:#182e43;--muted:#52677c;--accent:#00766d;--line:#dce5e8}
+*{box-sizing:border-box}
+body{margin:auto;max-width:1080px;padding:32px 22px;background:#f2f6f7;color:var(--ink);
+font:15px/1.65 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+header{border-top:4px solid var(--accent);padding-top:16px}
+h1,h2,p{margin:0}h1{font-size:clamp(24px,4vw,35px);margin:3px 0}h2{font-size:19px}
+small{font-weight:700;color:var(--accent);letter-spacing:1px}
+p,footer{font-size:14px;color:var(--muted);margin-top:9px}
+section{margin-top:18px;background:white;border:1px solid var(--line);border-radius:12px;padding:20px 24px}
+i{display:inline-block;background:#637b99;height:10px;width:10px;border-radius:2px}
+i.new{background:var(--accent)}.legend{margin:14px 0}
+.pair{display:grid;grid-template-columns:60px minmax(0,1fr) 60px;gap:12px;align-items:center;border-top:1px solid var(--line);padding:9px 0}
+.bars{font-size:13px;padding-right:48px}.bars>div{display:flex;align-items:center;gap:10px}
+.bars i{flex:none;height:11px}.pair strong{color:var(--accent);text-align:right;font-size:17px}
+input{accent-color:var(--accent);margin:18px 4px 18px 0}label{cursor:pointer;padding:4px 10px;margin-right:10px;border-radius:5px}
+input:checked+label{background:#def2ee;color:#005a54;font-weight:650}input:focus-visible+label{outline:2px solid var(--accent)}
+.panel{display:none;overflow-x:auto}
+#Copy:checked~#Copy-panel,#Triad:checked~#Triad-panel{display:block}
+table{width:100%;border-collapse:collapse;white-space:nowrap;font-size:14px}
+th,td{text-align:right;padding:9px 8px;border-bottom:1px solid var(--line)}
+th:first-child{text-align:left;position:sticky;left:0;background:white}
+thead th{font-size:13px;color:var(--muted)}td b{color:var(--accent)}
+details{margin-top:14px;border-top:1px solid var(--line);padding-top:12px}summary,a{color:var(--accent);cursor:pointer}
+footer{padding:6px 0 20px}
+@media(max-width:600px){body{padding:14px 10px}section{padding:14px 12px}.pair{gap:5px;grid-template-columns:46px minmax(0,1fr) 53px}.pair strong{font-size:15px}table,.legend{font-size:12px}}
+@media print{body{background:white}input,label{display:none}.panel{display:block;margin-top:14px}table{font-size:11px}}
+</style></head><body>
+<header><small>GEM5 V23.1　/　MESI_Ex　/　P1 追加实验</small>
+<h1>Ruby 入口与访存并行度</h1>
+<p>双路，每路 4 个 1 GHz RiscvO3CPU。8 线程执行 3 MiB 标量冷遍历，使用紧凑缓存和 CZ120 配置。关闭预取与设备主动访问。</p>
+</header>
+<section><h2>单独提高每核请求上限</h2>
+<p>四个顺序内核的程序有效带宽，单位 GB/s。每组右侧给出相对 P1 基线的倍数。缓存容量、处理器资源和设备参数保持一致。</p>
+
+      <p class="legend"><i></i> 基线 · 16 槽　<i class="new"></i> 仅扩大 Ruby 入口 · 64 槽</p>
+
+        <div class="pair">
+          <b>Copy</b>
+          <div class="bars">
+            <div><i style="width:41.502%"></i>3.65</div>
+            <div><i class="new" style="width:84.393%"></i>7.43</div>
+          </div>
+          <strong>2.03×</strong>
+        </div>
+        <div class="pair">
+          <b>Scale</b>
+          <div class="bars">
+            <div><i style="width:44.018%"></i>3.88</div>
+            <div><i class="new" style="width:83.933%"></i>7.39</div>
+          </div>
+          <strong>1.91×</strong>
+        </div>
+        <div class="pair">
+          <b>Add</b>
+          <div class="bars">
+            <div><i style="width:54.407%"></i>4.79</div>
+            <div><i class="new" style="width:99.870%"></i>8.79</div>
+          </div>
+          <strong>1.84×</strong>
+        </div>
+        <div class="pair">
+          <b>Triad</b>
+          <div class="bars">
+            <div><i style="width:54.376%"></i>4.79</div>
+            <div><i class="new" style="width:100.000%"></i>8.80</div>
+          </div>
+          <strong>1.84×</strong>
+        </div>
+</section>
+<section><h2>分别扩大 Ruby 入口和 O3 内部资源</h2>
+<p>切换计算内核，查看六种资源组合。每个普通标量请求独立占槽，同一行的多个请求可在下游合并。</p>
+<input type="radio" name="kernel" id="Copy" aria-controls="Copy-panel" checked><label for="Copy">Copy</label>
+<input type="radio" name="kernel" id="Triad" aria-controls="Triad-panel"><label for="Triad">Triad</label>
+
+      <div id="Copy-panel" class="panel">
+      <table aria-label="Copy 资源对照">
+      <thead><tr><th>Copy</th><th>入口槽</th><th>SQ / LQ / IQ / ROB</th>
+      <th>有效 GB/s</th><th>链路 GB/s</th><th>并发行数</th><th>满槽时间</th><th>设备忙时</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">base</th><td>16</td><td>32 / 32 / 64 / 192</td>
+        <td><b>3.65</b></td><td>5.03</td>
+        <td>2.20</td><td>98.51%</td>
+        <td>14.95%</td></tr>
+        <tr><th scope="row">sq</th><td>16</td><td>96 / 32 / 64 / 192</td>
+        <td><b>3.78</b></td><td>5.20</td>
+        <td>2.28</td><td>98.34%</td>
+        <td>15.47%</td></tr>
+        <tr><th scope="row">ooo</th><td>16</td><td>96 / 96 / 128 / 384</td>
+        <td><b>4.00</b></td><td>5.50</td>
+        <td>2.47</td><td>98.70%</td>
+        <td>16.36%</td></tr>
+        <tr><th scope="row">seq</th><td>64</td><td>32 / 32 / 64 / 192</td>
+        <td><b>7.43</b></td><td>10.22</td>
+        <td>4.77</td><td>0.00%</td>
+        <td>30.40%</td></tr>
+        <tr><th scope="row">both</th><td>64</td><td>96 / 32 / 64 / 192</td>
+        <td><b>10.88</b></td><td>14.96</td>
+        <td>7.45</td><td>0.45%</td>
+        <td>44.52%</td></tr>
+        <tr><th scope="row">wide</th><td>64</td><td>96 / 96 / 128 / 384</td>
+        <td><b>12.28</b></td><td>16.89</td>
+        <td>8.81</td><td>91.86%</td>
+        <td>50.25%</td></tr></tbody></table></div>
+      <div id="Triad-panel" class="panel">
+      <table aria-label="Triad 资源对照">
+      <thead><tr><th>Triad</th><th>入口槽</th><th>SQ / LQ / IQ / ROB</th>
+      <th>有效 GB/s</th><th>链路 GB/s</th><th>并发行数</th><th>满槽时间</th><th>设备忙时</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">base</th><td>16</td><td>32 / 32 / 64 / 192</td>
+        <td><b>4.79</b></td><td>5.96</td>
+        <td>3.03</td><td>98.66%</td>
+        <td>16.94%</td></tr>
+        <tr><th scope="row">sq</th><td>16</td><td>96 / 32 / 64 / 192</td>
+        <td><b>4.81</b></td><td>5.98</td>
+        <td>3.04</td><td>98.68%</td>
+        <td>17.00%</td></tr>
+        <tr><th scope="row">ooo</th><td>16</td><td>96 / 96 / 128 / 384</td>
+        <td><b>4.87</b></td><td>6.06</td>
+        <td>3.16</td><td>98.67%</td>
+        <td>17.22%</td></tr>
+        <tr><th scope="row">seq</th><td>64</td><td>32 / 32 / 64 / 192</td>
+        <td><b>8.80</b></td><td>10.96</td>
+        <td>5.78</td><td>0.00%</td>
+        <td>31.16%</td></tr>
+        <tr><th scope="row">both</th><td>64</td><td>96 / 32 / 64 / 192</td>
+        <td><b>8.83</b></td><td>10.99</td>
+        <td>5.79</td><td>0.00%</td>
+        <td>31.24%</td></tr>
+        <tr><th scope="row">wide</th><td>64</td><td>96 / 96 / 128 / 384</td>
+        <td><b>12.04</b></td><td>14.98</td>
+        <td>8.96</td><td>93.12%</td>
+        <td>42.59%</td></tr></tbody></table></div>
+<p>入口槽为每核 Ruby Sequencer 的请求上限。其后依次为存储队列、加载队列、指令队列和重排序缓冲区的条目数。</p>
+<details><summary>如何理解满槽率、并发行数和带宽</summary>
+<p>活跃窗口从每核第一笔数组请求进入 Sequencer 到最后一次返回。满槽时间是仅数组请求就占满该核入口的时间比例，按各核活跃时长加权。并发行数是在相同窗口内对每核尚未返回的不同数组缓存行数取时间平均。同一行的多个标量请求只算一行。</p>
+<p>有效带宽按程序访问的数组字节计算，链路带宽统计计时区间内的缓存行数据，含写分配读。设备忙时是控制器读写服务时隙占计时区间的比例。所有带宽均使用仿真时间。</p>
+</details></section>
+<footer>复用 P1 的四组基线，新增十二组对照。扩大资源仅用于定位瓶颈，P1 默认配置保持不变。此处比较仿真配置，未对真实 CPU 做性能标定。　<a href="ruby-diagnosis.csv">逐组 CSV</a></footer>
+</body></html>

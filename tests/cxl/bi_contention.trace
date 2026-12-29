@@ -1,0 +1,13 @@
+# Every writer changes a distinct byte. Check the merge from both sides.
+0 h0 W 0x1000 a0a1a2a3a4a5a6a7a8
+1 h0 W 0x1000 00
+1 h1 W 0x1001 11
+1 h2 W 0x1002 22
+1 h3 W 0x1003 33
+1 h4 W 0x1004 44
+1 h5 W 0x1005 55
+1 h6 W 0x1006 66
+1 h7 W 0x1007 77
+1 dev W 0x1008 88
+2 dev R 0x1000 001122334455667788
+3 h0 R 0x1000 001122334455667788
