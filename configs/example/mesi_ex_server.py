@@ -7,6 +7,7 @@ from m5.defines import buildEnv
 from m5.util import addToPath
 
 addToPath(str(Path(__file__).resolve().parent))
+from cxl_profile import load_profile
 from mesi_ex_numa_cxl import hardware, run
 from mesi_ex_unified import setup_home
 
@@ -29,11 +30,14 @@ def setup(system, opts):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--binary", type=Path, required=True)
-    p.add_argument("--benchmark-size", type=int, required=True)
-    p.add_argument("--rounds", type=int, default=1)
+    p.add_argument("--benchmark-size", type=int)
     p.add_argument(
-        "--placement", choices=("dram", "dram1", "cxl", "split"), required=True
+        "--directed",
+        action="store_true",
+        help="Run the numa_unified DMA and LR/SC mailbox guest",
     )
+    p.add_argument("--rounds", type=int, default=1)
+    p.add_argument("--placement", choices=("dram", "dram1", "cxl", "split"))
     p.add_argument("--activity", choices=("clean", "stream"), default="clean")
     p.add_argument(
         "--policy", choices=("owned", "migrate", "selective", "lru"), default="owned"
@@ -41,27 +45,58 @@ def main():
     p.add_argument("--xor", action="store_true")
     p.add_argument("--bench-offset", type=int, default=0)
     p.add_argument("--bench-lines", type=int, default=0)
-    p.add_argument("--gap", type=int, default=64)
-    p.add_argument("--depth", type=int, default=8)
-    p.add_argument("--credits", type=int, default=64)
+    p.add_argument("--device-profile", type=Path, help="CXL.mem profile JSON")
+    p.add_argument("--gap", type=int)
+    p.add_argument("--depth", type=int)
+    p.add_argument("--credits", type=int)
     p.add_argument("--frontend", type=int, default=43)
     p.add_argument("--socket-latency", type=int, default=34)
-    p.add_argument("--cxl-latency", type=int, default=73)
-    p.add_argument("--service", type=int, default=4)
+    p.add_argument("--cxl-latency", type=int)
+    p.add_argument("--service", type=int)
     p.add_argument("--bi-read-forward", action="store_true")
     p.add_argument(
         "--compact", action="store_true", help="Additional capacity-pressure experiment"
     )
     a = p.parse_args()
+    if a.directed:
+        if (
+            a.placement
+            or a.benchmark_size is not None
+            or a.activity != "clean"
+            or a.rounds > 128
+            or not a.device_profile
+        ):
+            p.error(
+                "Directed tests require a device profile, 1–128 rounds and no benchmark options"
+            )
+    elif not a.placement or not a.benchmark_size:
+        p.error("Specify benchmark-size and placement")
+    profile = None
+    if a.device_profile:
+        try:
+            profile = load_profile(a.device_profile)
+        except (OSError, ValueError) as err:
+            p.error(str(err))
+    for k, field, fallback in (
+        ("gap", "issue_gap_ns", 64),
+        ("depth", "dma_depth", 8),
+        ("credits", "dma_credits", 64),
+        ("cxl_latency", "link_latency_ns", 73),
+        ("service", "link_service_ns", 4),
+    ):
+        if getattr(a, k) is None:
+            setattr(a, k, getattr(profile, field, fallback))
+        elif profile:
+            p.error(f"Specify {field} in the device profile only")
     if (
         buildEnv["PROTOCOL"] != "MESI_Ex"
         or not a.binary.is_file()
         or not 1 <= a.depth <= 16
-        or not a.depth <= a.credits <= 64
+        or not (1 if profile else a.depth) <= a.credits <= 64
         or min(
             a.gap,
             a.rounds,
-            a.benchmark_size,
+            a.benchmark_size if not a.directed else 1,
             a.service,
             a.frontend,
             a.socket_latency,
@@ -82,6 +117,7 @@ def main():
         p.error("Device options require --activity stream")
     a.no_window_trace = True
     opts = hardware(a)
+    opts.device_profile = profile
     opts.server = True
     opts.mem_type = "DDR5_4400_4x8"
     opts.l0i_size = opts.l0d_size = "32KiB"
@@ -99,7 +135,13 @@ def main():
     opts.lru_owner_migration = a.policy == "lru"
     opts.l1_xor_index = a.xor
     opts.bi_read_forward = a.bi_read_forward
-    run(a, opts, a.binary.resolve(), setup_home=setup)
+    run(
+        a,
+        opts,
+        a.binary.resolve(),
+        setup_home=setup,
+        extra_args=[str(int(a.xor))] if a.directed else [],
+    )
 
 
 if __name__ == "__m5_main__":

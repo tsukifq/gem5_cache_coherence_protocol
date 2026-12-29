@@ -87,6 +87,8 @@ def hardware(args):
 def attach_device(system, opts, credits, shared_home=None):
     ruby = system.ruby
     region = system.mem_ranges[2]
+    profile = getattr(opts, "device_profile", None)
+    bound = profile.ingress_depth if profile else 0
 
     def incoming():
         return MessageBuffer(in_port=ruby.network.out_port)
@@ -127,7 +129,7 @@ def attach_device(system, opts, credits, shared_home=None):
             use_cxl=True,
             shared_c2c=True,
             cxl_base=BASE,
-            cxl_end=BASE + SIZE,
+            cxl_end=BASE + region.size(),
             backend_latency=opts.cxl_latency,
             toBackend=link(),
             fromBackend=link(),
@@ -140,16 +142,16 @@ def attach_device(system, opts, credits, shared_home=None):
         version=2,
         ruby_system=ruby,
         cxl_base=BASE,
-        cxl_end=BASE + SIZE,
+        cxl_end=BASE + region.size(),
         # In the shared case these two Home queues already belong to
         # backend1. No CXL request is permitted on the local path.
         fromLocal=home.toLocal if shared_home is None else MessageBuffer(),
         toLocal=home.fromLocal if shared_home is None else MessageBuffer(),
         requestToDir=incoming(),
-        requestToMemory=MessageBuffer(),
+        requestToMemory=MessageBuffer(buffer_size=bound),
         responseFromMemory=MessageBuffer(),
         deviceRequests=MessageBuffer(),
-        fromClient=MessageBuffer(),
+        fromClient=MessageBuffer(buffer_size=bound),
         cxlHostWrites=home.toBackend,
         toClient=MessageBuffer(),
     )
@@ -215,7 +217,14 @@ def connect(system, opts, credits, *, setup_home=None):
             )
         else:
             controller = MemCtrl(dram=DDR3_1600_8x8(range=region))
-        controller.port = directory.memory_out_port
+        if i == 2 and getattr(opts, "device_profile", None):
+            from cxl_profile import make_controller
+
+            system.cxl_ctrl = make_controller(opts.device_profile)
+            system.cxl_ctrl.upstream = directory.memory_out_port
+            controller.port = system.cxl_ctrl.downstream
+        else:
+            controller.port = directory.memory_out_port
         controllers.append(controller)
     system.mem_ctrls = controllers
     ruby.number_of_virtual_networks = network.number_of_virtual_networks
@@ -251,13 +260,19 @@ def run(args, opts, binary, *, extra_args=(), setup_home=None, initialize_only=F
     exe = str(binary)
     bench = bool(getattr(args, "placement", None))
     server = getattr(opts, "server", False)
+    profile = getattr(opts, "device_profile", None)
+    capacity = profile.capacity_bytes if profile else SIZE
     streaming = server and args.activity == "stream"
     system = System(
         exit_on_work_items=bench,
         cpu=[RiscvO3CPU(cpu_id=i, socket_id=i // 4) for i in range(8)],
         mem_mode="timing",
         cache_line_size=64,
-        mem_ranges=[AddrRange(i * SIZE, size=SIZE) for i in range(3)],
+        mem_ranges=[
+            AddrRange(0, size=SIZE),
+            AddrRange(SIZE, size=SIZE),
+            AddrRange(BASE, size=capacity),
+        ],
     )
     system.voltage_domain = VoltageDomain(voltage=opts.sys_voltage)
     system.clk_domain = SrcClockDomain(
@@ -274,7 +289,8 @@ def run(args, opts, binary, *, extra_args=(), setup_home=None, initialize_only=F
                 filename="cxl0",
                 vaddr=0x40000000,
                 cxl_base=BASE,
-                cxl_size=SIZE,
+                cxl_size=capacity,
+                cxl_offset=profile.cxl_offset if profile else 0,
                 length=4 << 20 if server else 3 * 65536,
                 placement=("server-" if server else "bench-") + args.placement,
             )
@@ -293,7 +309,7 @@ def run(args, opts, binary, *, extra_args=(), setup_home=None, initialize_only=F
                 filename="cxl0",
                 vaddr=MAILBOX,
                 cxl_base=BASE,
-                cxl_size=SIZE,
+                cxl_size=capacity,
                 length=65536,
                 placement="dual-cxl",
                 probe_schedule=str(getattr(args, "cxl_probes", None) or ""),
@@ -310,8 +326,9 @@ def run(args, opts, binary, *, extra_args=(), setup_home=None, initialize_only=F
         process=process,
         vaddr=MAILBOX,
         cxl_base=BASE,
-        cxl_size=opts.mem_size,
+        cxl_size=f"{capacity}B",
         depth=args.depth,
+        timeout=profile.dma_timeout_ns if profile else 10000,
     )
     if bench and (args.activity == "shared" or streaming):
         system.device.bench_offset = args.bench_offset
@@ -354,11 +371,14 @@ def run(args, opts, binary, *, extra_args=(), setup_home=None, initialize_only=F
     print(f"Exit at tick {m5.curTick()} - {event.getCause()} (code {event.getCode()})")
     if event.getCause() != "exiting with last active thread context" or event.getCode():
         raise RuntimeError("Guest failed")
-    event = m5.simulate(10_000_000 if server else 2_000_000)
+    settle = 10_000_000 if server else 2_000_000
+    event = m5.simulate(profile.settle_ticks if profile else settle)
     if event.getCause() != "simulate() limit reached":
         raise RuntimeError("Failed to settle")
     if streaming and not system.device.benchDrained():
         raise RuntimeError("CXL stream did not drain")
+    if profile and not system.cxl_ctrl.quiescent():
+        raise RuntimeError("CXL controller did not drain")
     print(f"MIXED settled at tick {m5.curTick()}")
 
 

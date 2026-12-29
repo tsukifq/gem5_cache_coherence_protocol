@@ -23,25 +23,29 @@ def setup_home(system, opts):
 
     # Ruby Network resolves L2Cache and Directory independently by range.
     # The combined directory therefore uses a single PA-relative index
-    # from 64 to 192 MiB. The three memory ports keep disjoint ranges.
+    # starting at 64 MiB. The three memory ports keep disjoint ranges.
+    profile = getattr(opts, "device_profile", None)
+    capacity = profile.capacity_bytes if profile else SIZE
     if len(system.mem_ranges) != 3 or any(
-        int(r.start) != i * SIZE or r.size() != SIZE or r.intlvBits
+        int(r.start) != i * SIZE
+        or r.size() != (capacity if i == 2 else SIZE)
+        or r.intlvBits
         for i, r in enumerate(system.mem_ranges)
     ):
-        raise ValueError("Expected three contiguous 64 MiB pools")
-    region = AddrRange(SIZE, size=2 * SIZE)
+        raise ValueError("Expected two contiguous DRAM pools followed by CXL memory")
+    region = AddrRange(SIZE, size=SIZE + capacity)
     home.addr_ranges = [region]
     home.directory.addr_ranges = [region]
     home.use_cxl = True
     home.cxl_base = BASE
-    home.cxl_end = BASE + SIZE
+    home.cxl_end = BASE + capacity
     home.backend_latency = opts.cxl_latency
 
     # In DRAM-only mode backend1 was also the client of toBackend. Keep
     # its existing fromLocal/toLocal pair and disconnect the client pair
     # before installing the device's ordered CXL queues on the same Home.
     local.cxl_base = BASE
-    local.cxl_end = BASE + SIZE
+    local.cxl_end = BASE + capacity
     local.fromClient = MessageBuffer()
     local.toClient = MessageBuffer()
     for queue in (home.toBackend, home.fromBackend):

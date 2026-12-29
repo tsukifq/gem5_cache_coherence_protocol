@@ -32,9 +32,10 @@ namespace gem5
 MESIExPageDriver::MESIExPageDriver(const Params &p) : EmulatedDriver(p)
 {
     fatal_if(!p.length || p.length > INT_MAX || !p.cxl_base ||
-             p.cxl_size <= p.length || p.cxl_base + p.cxl_size < p.cxl_base ||
+             p.cxl_size < p.length || p.cxl_base + p.cxl_size < p.cxl_base ||
+             p.cxl_offset > p.cxl_size - p.length ||
              !p.vaddr || p.vaddr + p.length < p.vaddr,
-             "Invalid two-pool SE allocation parameters");
+             "Invalid SE device allocation parameters");
 }
 
 int
@@ -251,17 +252,24 @@ MESIExPageDriver::mmap(ThreadContext *tc, Addr start, uint64_t length,
                         p.placement == "server-split" ||
                         p.placement == "server-cxl";
     const int devicePool = (dualCxl || bench || server) ? 2 : 1;
+    fatal_if((!server && p.cxl_offset) || p.cxl_offset % page,
+             "CXL offset requires a page-aligned server arena");
     if (dualCxl || dualDram || bench || server) {
         constexpr Addr size = 64ULL << 20;
         fatal_if(ranges.size() != 3 || page != 4096 ||
-                 p.cxl_base != devicePool * size || p.cxl_size != size ||
+                 p.cxl_base != devicePool * size ||
                  (!bench && !server && p.length != (dualCxl ? 65536 : 131072)) ||
                  (!dualCxl && !p.probe_schedule.empty()),
                  "Invalid dual-socket CXL arena");
         int index = 0;
         for (const auto &range : ranges) {
-            fatal_if(range.start() != index * size || range.size() != size ||
-                     se->memSize(index) != size,
+            // Both DRAM pools stay fixed. The /dev/numa driver describes
+            // pool 1, while /dev/cxl0 supplies the capacity of pool 2.
+            fatal_if(range.start() != index * size || !range.size() ||
+                     range.size() % page || range.interleaved() ||
+                     (index < 2 && range.size() != size) ||
+                     (index == devicePool && range.size() != p.cxl_size) ||
+                     se->memSize(index) != range.size(),
                      "Invalid dual-socket CXL physical pool");
             ++index;
         }
@@ -284,20 +292,26 @@ MESIExPageDriver::mmap(ThreadContext *tc, Addr start, uint64_t length,
             const Addr padding = server ? (length - used % length) % length : 0;
             const Addr first = server ? length : half;
             const Addr second = (server || single) ? 2 * half : half;
-            if (se->freeMemSize(0) <= padding + first ||
-                se->freeMemSize(1) <= second || se->freeMemSize(2) <= length)
+            // The SE allocator is monotonic. Reserve any skipped pages as
+            // well so no later allocation can alias a high-offset window.
+            const Addr reserved = p.cxl_offset + length;
+            if (se->freeMemSize(0) < padding + first ||
+                se->freeMemSize(1) < second || se->freeMemSize(2) < reserved ||
+                reserved / page > INT_MAX)
                 return -ENOMEM;
             const Addr dram0 =
                 se->allocPhysPages((padding + first) / page, 0) + padding;
             const Addr dram1 = se->allocPhysPages(second / page, 1);
-            const Addr cxl = se->allocPhysPages(length / page, 2);
+            const Addr cxl =
+                se->allocPhysPages(reserved / page, 2) + p.cxl_offset;
             fatal_if(dram0 + first > size || (server && dram0 % length) ||
-                     dram1 != size || cxl != 2 * size,
+                     dram1 != size || cxl != p.cxl_base + p.cxl_offset ||
+                     cxl + length > p.cxl_base + p.cxl_size,
                      "Unexpected unified benchmark pool allocation");
             proc->memState->mapRegion(start, length, "tier");
             std::set<Addr> frames;
             for (Addr off = 0; off < length; off += page) {
-                // Preserve all 22 low PA bits across server placements.
+                // A 4 MiB aligned CXL offset preserves all 22 low PA bits.
                 // The small split-DRAM baseline packs its upper half at
                 // the start of pool 1, as in earlier releases.
                 Addr pa = dram0 + off;
@@ -368,8 +382,7 @@ MESIExPageDriver::mmap(ThreadContext *tc, Addr start, uint64_t length,
         mapped = true;
         return start;
     }
-    // v23.1 MemPool::allocate treats consuming the last frame as OOM.
-    if (se->freeMemSize(devicePool) <= length)
+    if (se->freeMemSize(devicePool) < length)
         return -ENOMEM;
     const Addr pa = se->allocPhysPages(length / page, devicePool);
     fatal_if(pa < p.cxl_base || pa > p.cxl_base + p.cxl_size - length,
