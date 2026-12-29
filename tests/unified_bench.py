@@ -175,7 +175,7 @@ def config_text(folder):
     return re.sub(r"^bench_(?:offset|lines)=0\n", "", text, flags=re.MULTILINE)
 
 
-def compare_control(job):
+def compare_control(job, runs=OUT, controls=OUT / "control"):
     def read(folder):
         log = (folder / "run.log").read_text()
         # Strip source locations. Rebuilding the device can move a log
@@ -200,8 +200,8 @@ def compare_control(job):
             counts,
         )
 
-    a = read(OUT / job.name)
-    b = read(OUT / "control" / job.name)
+    a = read(runs / job.name)
+    b = read(controls / job.name)
     for key, x, y in zip(("config", "guest", "events", "counters"), a, b):
         assert x == y, (job, key)
     print("Trace on/off identical", job.name, flush=True)
