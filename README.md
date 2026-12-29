@@ -10,7 +10,9 @@
 
 使用双 Socket、每路 4 核并同时访问普通 DRAM 与 CXL.mem 时，请从[双路统一配置与验证报告](results/numa-unified.md)开始。
 
-查看[四个多线程基准的性能和一致性结果](results/numa-unified-bench.md)，或下载[离线交互报告](results/numa-unified-bench.html)切换工作负载、数组放置、迁移策略和设备读写方式。
+最新的[服务器缓存与持续设备读实验](results/numa-server.md)比较了两档工作集、DRAM 和 CXL.mem 放置、XOR 及三种迁移策略。可下载[离线交互报告](results/numa-server.html)切换负载并查看冷读校准结果。复现入口为 `VARIANT=opt ./tools/build riscv` 和 `python3 tests/server.py --opt --jobs 4`。
+
+此前的小缓存实验覆盖侧带读写与短时共享访问，详见[四个多线程基准的性能和一致性结果](results/numa-unified-bench.md)及[离线交互报告](results/numa-unified-bench.html)。
 
 ## 快速运行
 
