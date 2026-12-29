@@ -70,6 +70,14 @@ def options():
     )
     parser.add_argument("--guest", choices=("unified", "legacy"), default="unified")
     parser.add_argument("--binary", type=Path)
+    parser.add_argument("--benchmark-size", type=int)
+    parser.add_argument("--placement", choices=("dram", "split", "cxl", "dram1"))
+    parser.add_argument(
+        "--activity", choices=("clean", "idle", "dma", "bi", "read", "shared")
+    )
+    parser.add_argument("--bench-offset", type=int, default=0)
+    parser.add_argument("--bench-lines", type=int, default=0)
+    parser.add_argument("--no-window-trace", action="store_true")
     parser.add_argument(
         "--cxl-probes", type=Path, help="Replay functional probes on /dev/cxl0"
     )
@@ -85,6 +93,27 @@ def options():
     parser.add_argument("--owner-decision-latency", type=int)
     parser.add_argument("--lru-latency", type=int)
     args = parser.parse_args()
+    if args.activity == "shared":
+        if (
+            args.placement != "cxl"
+            or not 1 <= args.bench_lines <= 256
+            or args.bench_offset < 0
+            or args.bench_offset % 64
+            or args.bench_offset + 64 * args.bench_lines > 131072
+        ):
+            parser.error("Shared reads require aligned, in-range CXL application lines")
+    elif args.bench_offset or args.bench_lines:
+        parser.error("An application read range requires --activity shared")
+    if (args.placement or args.activity or args.benchmark_size is not None) and (
+        not args.placement
+        or not args.activity
+        or not args.binary
+        or not args.benchmark_size
+        or args.benchmark_size < 1
+        or args.cxl_probes
+        or args.guest == "legacy"
+    ):
+        parser.error("Benchmarks need a binary, size, placement and device activity")
     if args.cxl_probes and not args.cxl_probes.is_file():
         parser.error("Missing CXL probe schedule")
     if (

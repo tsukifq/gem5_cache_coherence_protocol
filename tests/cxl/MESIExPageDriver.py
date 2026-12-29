@@ -11,7 +11,9 @@ class MESIExPageDriver(EmulatedDriver):
     cxl_base = Param.Addr("Start of the second SE physical page pool")
     cxl_size = Param.Addr("Size of the second SE physical page pool in bytes")
     length = Param.Unsigned("Size in bytes of each guest test allocation")
-    placement = Param.String("none", "Array placement: local, cxl, split or numa")
+    placement = Param.String(
+        "none", "Placement for local, CXL, NUMA or unified benchmark mappings"
+    )
     probe_schedule = Param.String(
         "", "Test-only functional schedule for numa or dual-cxl"
     )

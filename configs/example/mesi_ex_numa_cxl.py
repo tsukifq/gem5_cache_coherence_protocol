@@ -240,7 +240,9 @@ def main():
 
 def run(args, opts, binary, *, extra_args=(), setup_home=None, initialize_only=False):
     exe = str(binary)
+    bench = bool(getattr(args, "placement", None))
     system = System(
+        exit_on_work_items=bench,
         cpu=[RiscvO3CPU(cpu_id=i, socket_id=i // 4) for i in range(8)],
         mem_mode="timing",
         cache_line_size=64,
@@ -251,45 +253,89 @@ def run(args, opts, binary, *, extra_args=(), setup_home=None, initialize_only=F
         clock=opts.sys_clock, voltage_domain=system.voltage_domain
     )
     system.workload = SEWorkload.init_compatible(exe)
-    process = Process(
-        executable=exe, cmd=[exe, "8", str(args.rounds), str(MAILBOX), *extra_args]
-    )
-    process.drivers = [
-        MESIExPageDriver(
-            filename="numa",
-            vaddr=0x40000000,
-            cxl_base=SIZE,
-            cxl_size=SIZE,
-            length=131072,
-            placement="dual-dram",
-        ),
-        MESIExPageDriver(
-            filename="cxl0",
-            vaddr=MAILBOX,
-            cxl_base=BASE,
-            cxl_size=SIZE,
-            length=65536,
-            placement="dual-cxl",
-            probe_schedule=str(getattr(args, "cxl_probes", None) or ""),
-        ),
-    ]
+    cmd = [exe, "8", str(args.rounds), str(MAILBOX), *extra_args]
+    if bench:
+        cmd = [exe, "8", str(args.benchmark_size), str(args.rounds)]
+    process = Process(executable=exe, cmd=cmd)
+    if bench:
+        process.drivers = [
+            MESIExPageDriver(
+                filename="cxl0",
+                vaddr=0x40000000,
+                cxl_base=BASE,
+                cxl_size=SIZE,
+                length=3 * 65536,
+                placement="bench-" + args.placement,
+            )
+        ]
+    else:
+        process.drivers = [
+            MESIExPageDriver(
+                filename="numa",
+                vaddr=0x40000000,
+                cxl_base=SIZE,
+                cxl_size=SIZE,
+                length=131072,
+                placement="dual-dram",
+            ),
+            MESIExPageDriver(
+                filename="cxl0",
+                vaddr=MAILBOX,
+                cxl_base=BASE,
+                cxl_size=SIZE,
+                length=65536,
+                placement="dual-cxl",
+                probe_schedule=str(getattr(args, "cxl_probes", None) or ""),
+            ),
+        ]
     for cpu in system.cpu:
         cpu.workload = process
         cpu.createThreads()
         cpu.createInterruptController()
     system.device = MESIExDevice(
+        bench_mode=("idle" if args.activity == "clean" else args.activity)
+        if bench
+        else "none",
         process=process,
         vaddr=MAILBOX,
         cxl_base=BASE,
         cxl_size=opts.mem_size,
         depth=args.depth,
     )
+    if bench and args.activity == "shared":
+        system.device.bench_offset = args.bench_offset
+        system.device.bench_lines = args.bench_lines
     connect(system, opts, args.credits, setup_home=setup_home)
     Root(full_system=False, system=system)
     m5.instantiate()
     if initialize_only:
         return
-    event = m5.simulate(2_000_000_000)
+    if bench:
+
+        def marker(name):
+            event = m5.simulate(20_000_000_000 - m5.curTick())
+            if event.getCause() != name:
+                raise RuntimeError(f"Expected {name}, got {event.getCause()}")
+            return m5.curTick()
+
+        start = marker("workbegin")
+        m5.stats.dump()
+        # Sample the working arrays after workers have reached the kernel.
+        # Keep the detailed protocol window aligned with the device burst.
+        delay = 20_000_000 if args.activity == "shared" else 0
+        if delay and m5.simulate(delay).getCause() != "simulate() limit reached":
+            raise RuntimeError("Unexpected exit before the application read")
+        if not args.no_window_trace:
+            m5.debug.flags["ProtocolTrace"].enable()
+        system.device.startBench()
+        event = m5.simulate(8_000_000)
+        m5.debug.flags["ProtocolTrace"].disable()
+        if event.getCause() != "simulate() limit reached":
+            raise RuntimeError(f"Short benchmark ROI: {event.getCause()}")
+        end = marker("workend")
+        m5.stats.dump()
+        print(f"ROI start={start} end={end} ticks={end - start}", flush=True)
+    event = m5.simulate(20_000_000_000 if bench else 2_000_000_000)
     print(f"Exit at tick {m5.curTick()} - {event.getCause()} (code {event.getCode()})")
     if event.getCause() != "exiting with last active thread context" or event.getCode():
         raise RuntimeError("Guest failed")

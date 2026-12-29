@@ -35,10 +35,22 @@ MESIExDevice::startup()
     // Pthreads share this process's page table via CLONE_VM.
     fatal_if(!params().depth || params().depth > 16 || !params().timeout,
              "Invalid CXL DMA limits");
-    const auto &mode = params().bench_mode;
+    const auto &p = params();
+    const auto &mode = p.bench_mode;
+    if (mode == "shared") {
+        constexpr unsigned span = 0x20000;
+        fatal_if(!p.bench_lines || p.bench_lines > 256 ||
+                 p.bench_offset % 64 || p.bench_offset >= span ||
+                 p.bench_lines > (span - p.bench_offset) / 64,
+                 "Invalid shared benchmark range");
+    } else {
+        fatal_if(p.bench_offset || p.bench_lines,
+                 "Application range requires shared benchmark mode");
+    }
     if (mode != "none") {
-        fatal_if((mode != "idle" && mode != "dma" && mode != "bi") ||
-                 !params().cxl_base, "Invalid CXL benchmark setup");
+        fatal_if((mode != "idle" && mode != "dma" && mode != "bi" &&
+                  mode != "read" && mode != "shared") ||
+                 !p.cxl_base, "Invalid CXL benchmark setup");
         return; // No mailbox polling, including during guest initialization.
     }
     auto *proc = params().process;
@@ -71,12 +83,14 @@ MESIExDevice::startBench()
     if (p.bench_mode == "idle")
         return;
 
-    // The guest primes one sideband array before the work marker and
-    // leaves the other untouched. Neither overlaps the timed data arrays.
-    const Addr va = p.bench_mode == "bi" ? 0x40020000 : 0x40028000;
+    // Shared reads target the application's own lines. The other modes
+    // use either the primed or the untouched disjoint sideband array.
+    const bool shared = p.bench_mode == "shared";
+    const Addr va = shared ? 0x40000000 + p.bench_offset :
+                    (p.bench_mode == "dma" ? 0x40028000 : 0x40020000);
     auto *pt = p.process->pTable;
     std::set<Addr> seen;
-    count = remaining = 256;
+    count = remaining = shared ? p.bench_lines : 256;
     for (unsigned i = 0; i < count; ++i) {
         const Addr line = va + 64 * i;
         const auto *pte = pt->lookup(line);
@@ -92,7 +106,7 @@ MESIExDevice::startBench()
         lanes.push_back({i, curTick()});
     }
     phase = Phase::Vector;
-    opcode = Scatter;
+    opcode = (shared || p.bench_mode == "read") ? Gather : Scatter;
     value = 0x12340000;
     inform("CXL batch id=%llu tick=%llu lanes=%u", sequence, curTick(), count);
     schedule(step, nextCycle());
@@ -303,6 +317,12 @@ MESIExDevice::receive(PacketPtr pkt)
         // is checked separately from the guest's actual memory readback.
         const uint64_t result = tx.read ? pkt->getLE<uint64_t>() :
                                           pkt->getLE<uint32_t>();
+        // Check each primed line before aggregation. An XOR checksum alone
+        // would miss swapped replies or pairs of identical errors.
+        fatal_if(tx.read && params().bench_mode == "read" &&
+                 result != 0xabcdef1200000000ULL + tx.index,
+                 "Stale CXL benchmark read index=%u PA=%#x value=%#x",
+                 tx.index, tx.addr, result);
         if (tx.read)
             checksum ^= result;
         inform("CXL returned id=%llu index=%u tick=%llu PA=%#x value=%llu",

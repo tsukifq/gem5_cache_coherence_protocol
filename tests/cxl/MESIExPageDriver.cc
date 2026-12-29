@@ -170,18 +170,22 @@ MESIExPageDriver::mmap(ThreadContext *tc, Addr start, uint64_t length,
     if (hole.valid())
         ranges -= hole;
     auto *se = proc->seWorkload;
-    // The experimental ccNUMA + CXL entry point uses two distinct
-    // drivers. The NUMA arena spans pools 0 + 1. Only /dev/cxl0 can
-    // allocate in pool 2, and only the last pool is accessible to DMA.
+    // The directed ccNUMA guest maps two arenas. Benchmarks map one
+    // arena with explicit placement. Only /dev/cxl0 can allocate in
+    // pool 2, and only this last pool is accessible to DMA.
     const bool dualCxl = p.placement == "dual-cxl";
     const bool dualDram = p.placement == "dual-dram";
-    const int devicePool = dualCxl ? 2 : 1;
-    if (dualCxl || dualDram) {
+    const bool bench = p.placement == "bench-dram" ||
+                       p.placement == "bench-dram1" ||
+                       p.placement == "bench-split" ||
+                       p.placement == "bench-cxl";
+    const int devicePool = (dualCxl || bench) ? 2 : 1;
+    if (dualCxl || dualDram || bench) {
         constexpr Addr size = 64ULL << 20;
         fatal_if(ranges.size() != 3 || page != 4096 ||
                  p.cxl_base != devicePool * size || p.cxl_size != size ||
-                 p.length != (dualCxl ? 65536 : 131072) ||
-                 (dualDram && !p.probe_schedule.empty()),
+                 (!bench && p.length != (dualCxl ? 65536 : 131072)) ||
+                 (!dualCxl && !p.probe_schedule.empty()),
                  "Invalid dual-socket CXL arena");
         int index = 0;
         for (const auto &range : ranges) {
@@ -189,6 +193,48 @@ MESIExPageDriver::mmap(ThreadContext *tc, Addr start, uint64_t length,
                      se->memSize(index) != size,
                      "Invalid dual-socket CXL physical pool");
             ++index;
+        }
+        if (bench) {
+            // Keep subsequent anonymous allocations independent of placement.
+            // Both guests map all three regions. Only the tier guest uses
+            // the third 64 KiB for sideband traffic.
+            constexpr Addr half = 65536;
+            fatal_if(start != 0x40000000 || length != 3 * half,
+                     "Invalid unified benchmark arena");
+            // For the single-Home control preserve the low physical bits
+            // of the all-CXL mapping, including across the 64 KiB boundary.
+            const bool single = p.placement == "bench-dram1";
+            const Addr local = single ? 2 * half : half;
+            if (se->freeMemSize(0) <= half || se->freeMemSize(1) <= local ||
+                se->freeMemSize(2) <= 3 * half)
+                return -ENOMEM;
+            const Addr dram0 = se->allocPhysPages(half / page, 0);
+            const Addr dram1 = se->allocPhysPages(local / page, 1);
+            const Addr cxl = se->allocPhysPages(3 * half / page, 2);
+            fatal_if(dram0 + half > size || dram1 != size || cxl != 2 * size,
+                     "Unexpected unified benchmark pool allocation");
+            proc->memState->mapRegion(start, length, "tier");
+            std::set<Addr> frames;
+            for (Addr off = 0; off < length; off += page) {
+                const bool device = off >= 2 * half ||
+                    p.placement == "bench-cxl" ||
+                    (off >= half && p.placement == "bench-split");
+                const Addr pa = device ? cxl + off :
+                    single ? dram1 + off :
+                    (off < half ? dram0 + off : dram1 + (off - half));
+                proc->map(start + off, pa, page, true);
+                const auto *pte = proc->pTable->lookup(start + off);
+                Addr actual;
+                fatal_if(!pte || (pte->flags & (EmulationPageTable::Uncacheable |
+                                                EmulationPageTable::ReadOnly)) ||
+                         !proc->pTable->translate(start + off, actual) ||
+                         actual != pa || actual % page ||
+                         !frames.insert(actual).second,
+                         "Invalid unified benchmark translation");
+                inform("TIER page VA=%#x PA=%#x", start + off, actual);
+            }
+            mapped = true;
+            return start;
         }
     } else {
         fatal_if(ranges.size() != 2 || ranges.front().start() != 0 ||

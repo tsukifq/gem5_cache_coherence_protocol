@@ -11,7 +11,9 @@ class MESIExDevice(ClockedObject):
     # SimObject's metaclass extends this list with generated methods.
     cxx_exports = [PyBindMethod("startBench")]  # noqa: RUF012
 
-    bench_mode = Param.String("none", "none (mailbox), idle, dma or bi")
+    bench_mode = Param.String("none", "none (mailbox), idle, dma, bi, read or shared")
+    bench_offset = Param.Unsigned(0, "Shared benchmark byte offset from VA 0x40000000")
+    bench_lines = Param.Unsigned(0, "Consecutive shared benchmark lines to gather")
     system = Param.System(Parent.any, "System owning the DMA requestor")
     process = Param.Process("SE process sharing a cacheable page with the device")
     vaddr = Param.Addr("Guest virtual address of the shared page")
