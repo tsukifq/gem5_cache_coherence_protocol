@@ -23,7 +23,8 @@ CXLController::Counters::Counters(CXLController &ctrl)
 {}
 
 CXLController::CXLController(const Params &p)
-    : ClockedObject(p), input(*this), output(*this),
+    : ClockedObject(p), input(*this), output(*this, ".downstream"),
+      channel1(*this, ".channel1"),
       sendEvent([this]{ send(); }, name()+".dispatch"),
       responseEvent([this]{ complete(); }, name()+".complete"),
       retryEvent([this]{ retry(); }, name()+".retry"), counters(*this)
@@ -41,6 +42,8 @@ CXLController::getPort(const std::string &n, PortID id)
         return input;
     if (n == "downstream")
         return output;
+    if (n == "channel1")
+        return channel1;
     return ClockedObject::getPort(n, id);
 }
 
@@ -56,14 +59,19 @@ CXLController::init()
 AddrRangeList
 CXLController::Input::getAddrRanges() const
 {
-    return ctrl.output.getAddrRanges();
+    auto ranges = ctrl.output.getAddrRanges();
+    if (ctrl.channel1.isConnected()) {
+        const auto other = ctrl.channel1.getAddrRanges();
+        ranges.insert(ranges.end(), other.begin(), other.end());
+    }
+    return ranges;
 }
 
 Tick
 CXLController::Input::recvAtomic(PacketPtr pkt)
 {
     panic_if(!ctrl.quiescent(), "Atomic bypass with live timing packets");
-    return ctrl.output.sendAtomic(pkt);
+    return ctrl.mediaPort(pkt->getAddr()).sendAtomic(pkt);
 }
 
 size_t
@@ -156,13 +164,41 @@ CXLController::retrySend()
     promote();
 }
 
+Tick
+CXLController::loadDelay(bool read)
+{
+    // Optional empirical response term. Count only successful *prior*
+    // transfers over 4096 ns at 1 ps/tick. 64 bursts per GB/s. No guest,
+    // benchmark, future traffic, or measurement curve is consulted here.
+    const auto &p = params();
+    if (!p.curve_limit_mbps)
+        return 0;
+    while (!history.empty() && history.front().first + 4096000 <= curTick()) {
+        historyWrites -= history.front().second;
+        history.pop_front();
+    }
+    const double x = history.size()/64.0;
+    const double w = historyWrites/64.0;
+    history.emplace_back(curTick(), !read);
+    historyWrites += !read;
+    if (!read)
+        return 0;
+    const double limit = p.curve_limit_mbps/1000.0;
+    const double u = std::min(0.98, x/limit);
+    const double ps = x*p.curve_linear_ps +
+        std::max(0.0, w - limit/3)*p.curve_write_ps +
+        std::max(0.0, u/(1-u) - 1)*p.curve_knee_ps;
+    // Bound this empirical correction outside its calibration domain.
+    return Tick(std::min(1500000.0, ps) + 0.5);
+}
+
 void
 CXLController::send()
 {
     const bool read = selectRead();
     auto &queue = read ? reads : writes;
     Transfer t = queue.front();
-    if (!output.sendTimingReq(t.pkt)) {
+    if (!mediaPort(t.addr).sendTimingReq(t.pkt)) {
         // Another arrival cannot displace a packet awaiting DDR retry.
         sendBlocked = locked = true;
         lockedRead = read;
@@ -181,6 +217,7 @@ CXLController::send()
     // cannot both consume the same slot, even on full-duplex host links.
     freeAt = curTick() + (read ? params().read_service : params().write_service);
     t.serviceEnd = freeAt;
+    t.residual = loadDelay(t.read);
     panic_if(!issued.emplace(t.pkt, t).second, "Duplicate CXL request");
     ++counters.dispatched;
     counters.waitTicks += curTick() - t.accepted;
@@ -200,8 +237,10 @@ CXLController::receive(PacketPtr pkt)
     issued.erase(i);
     const Tick serviceEdge = ((t.serviceEnd + clockPeriod() - 1) /
                               clockPeriod()) * clockPeriod();
-    const Tick at = std::max(serviceEdge, clockEdge(t.read ?
-        params().read_delay : params().write_delay));
+    const Tick response = clockEdge(t.read ? params().read_delay :
+        params().write_delay) + t.residual;
+    const Tick at = std::max(serviceEdge,
+        ((response + clockPeriod()-1)/clockPeriod())*clockPeriod());
     ready.emplace(Key{at, t.id}, t);
     ++counters.replies;
     logEvent("return", t);
@@ -270,7 +309,7 @@ CXLController::functional(PacketPtr pkt)
     if (pkt->isRead()) {
         // Overlay even a partial write onto the backing bytes. The SF
         // serializes overlapping requests to the same cache line.
-        output.sendFunctional(pkt);
+        mediaPort(pkt->getAddr()).sendFunctional(pkt);
         for (const auto &t : writes)
             pkt->trySatisfyFunctional(t.pkt);
     } else {
@@ -278,7 +317,7 @@ CXLController::functional(PacketPtr pkt)
             pkt->trySatisfyFunctional(entry.second.pkt);
         for (auto &t : writes)
             pkt->trySatisfyFunctional(t.pkt);
-        output.sendFunctional(pkt);
+        mediaPort(pkt->getAddr()).sendFunctional(pkt);
     }
 }
 } // namespace gem5

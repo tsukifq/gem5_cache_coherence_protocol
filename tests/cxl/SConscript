@@ -17,3 +17,5 @@ if env['CONF']['PROTOCOL'] == 'MESI_Ex':
         Source('MESIExDevice.cc')
         SimObject('CXLController.py', sim_objects=['CXLController'])
         Source('CXLController.cc')
+        SimObject('CXLSweep.py', sim_objects=['CXLSweep'])
+        Source('CXLSweep.cc')

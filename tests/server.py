@@ -66,7 +66,8 @@ class Run:
                 self,
                 "tuning",
                 (
-                    *self.tuning[:2],
+                    self.profile.host_frontend_ns,
+                    self.profile.socket_latency_ns,
                     self.profile.link_latency_ns,
                     self.profile.link_service_ns,
                 ),
@@ -144,14 +145,18 @@ def run(j):
         f"--rounds={r}",
         f"--bench-offset={off}",
         f"--bench-lines={lines}",
-        f"--frontend={front}",
-        f"--socket-latency={cross}",
     ]
     if j.profile:
         j.profile.save(d / "device.json")
         args += ["--device-profile", d / "device.json"]
     else:
-        args += [f"--gap={j.gap}", f"--cxl-latency={cxl}", f"--service={service}"]
+        args += [
+            f"--frontend={front}",
+            f"--socket-latency={cross}",
+            f"--gap={j.gap}",
+            f"--cxl-latency={cxl}",
+            f"--service={service}",
+        ]
     for option, on in (
         ("--xor", j.xor),
         ("--compact", j.compact),

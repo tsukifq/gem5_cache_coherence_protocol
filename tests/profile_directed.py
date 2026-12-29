@@ -14,7 +14,8 @@ from types import SimpleNamespace
 import numa_unified as u
 from numa_lru_cxl import BASE, CLOCK, MAILBOX, SIZE
 from numa_unified_replay import Wire, data
-from profile_queue import audit
+from profile_media import check_media
+from profile_queue import audit, fold_media
 from server_traffic import TO_HOST, WITH_DATA
 
 CONFIG = u.ROOT / "configs/example/mesi_ex_server.py"
@@ -86,7 +87,7 @@ def _machine(folder, p, stats, raw):
         ctrl["policy"] == p.policy
         and ctrl["upstream"] == "system.ruby.backend2.memory_out_port"
     )
-    assert ctrl["downstream"] == "system.mem_ctrls2.port"
+    check_media(cfg, p)
     assert ctrl.getint("turnaround") == CLOCK * p.turnaround_ns
     for name in (
         "read_queue_depth",
@@ -272,6 +273,7 @@ def analyze(profile_path, outdir):
     assert "UNIFIED FAIL" not in log
     raw = (folder / "stats.txt").read_text()
     stats = u.counters(raw)
+    fold_media(stats)
     end = stats["finalTick"]
     assert end == stats["simTicks"] == int(exit_tick) + p.settle_ticks
     assert f"MIXED settled at tick {end}" in log

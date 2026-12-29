@@ -12,6 +12,7 @@ class CXLController(ClockedObject):
     cxx_exports = [PyBindMethod("quiescent")]  # noqa: RUF012
     upstream = ResponsePort("Requests from the CXL directory")
     downstream = RequestPort("Timing requests to the device MemCtrl")
+    channel1 = RequestPort("Optional second channel, line interleaved")
     read_queue_depth = Param.Unsigned("Pending reads, including a blocked head")
     write_queue_depth = Param.Unsigned("Pending writes, including a blocked head")
     max_outstanding = Param.Unsigned("All admitted requests until response transfer")
@@ -22,3 +23,7 @@ class CXLController(ClockedObject):
     turnaround = Param.Latency("Additional shared datapath turnaround")
     read_delay = Param.Cycles("Additional pipelined read completion latency")
     write_delay = Param.Cycles("Additional pipelined write acknowledgement latency")
+    curve_linear_ps = Param.Unsigned(0, "Residual read delay per GB/s of total load")
+    curve_write_ps = Param.Unsigned(0, "Residual read delay per excess GB/s of writes")
+    curve_knee_ps = Param.Unsigned(0, "Residual read delay near saturation")
+    curve_limit_mbps = Param.Unsigned(0, "Reference mixed saturation, decimal MB/s")

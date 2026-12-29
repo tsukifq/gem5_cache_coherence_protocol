@@ -33,12 +33,17 @@ class CXLController : public ClockedObject
     {
         CXLController &ctrl;
       public:
-        explicit Output(CXLController &c)
-            : RequestPort(c.name()+".downstream", &c), ctrl(c) {}
+        Output(CXLController &c, const std::string &suffix)
+            : RequestPort(c.name()+suffix, &c), ctrl(c) {}
         void recvReqRetry() override { ctrl.retrySend(); }
         bool recvTimingResp(PacketPtr pkt) override { return ctrl.receive(pkt); }
         void recvRangeChange() override { ctrl.input.sendRangeChange(); }
-    } output;
+    } output, channel1;
+
+    Output &mediaPort(Addr addr)
+    {
+        return channel1.isConnected() && (addr & 64) ? channel1 : output;
+    }
 
     struct Transfer {
         PacketPtr pkt;
@@ -48,9 +53,13 @@ class CXLController : public ClockedObject
         bool read;
         Tick accepted;
         Tick serviceEnd = 0;
+        Tick residual = 0;
     };
 
     std::deque<Transfer> reads, writes;
+    std::deque<std::pair<Tick, bool>> history;
+    unsigned historyWrites = 0;
+    Tick loadDelay(bool read);
     // Each admission reserves a return slot. Never withhold a DDR
     // response while waiting for an unrelated read or write to issue.
     std::unordered_map<PacketPtr, Transfer> issued;

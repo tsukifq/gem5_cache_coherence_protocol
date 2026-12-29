@@ -17,7 +17,7 @@ from m5.objects import (
 from m5.util import addToPath
 
 addToPath(str(Path(__file__).resolve().parent))
-from cxl_profile import load_profile, make_controller
+from cxl_profile import dual_media, load_profile, make_controller
 
 
 def main():
@@ -35,10 +35,14 @@ def main():
         clock="1GHz", voltage_domain=system.voltage_domain
     )
     system.cxl_ctrl = make_controller(profile)
-    system.mem_ctrls2 = MemCtrl(
-        dram=DDR5_4400_4x8(range=region),
-        static_frontend_latency="43ns",
-        static_backend_latency="10ns",
+    system.mem_ctrls2 = (
+        dual_media(system, region)
+        if profile.dual
+        else MemCtrl(
+            dram=DDR5_4400_4x8(range=region),
+            static_frontend_latency="43ns",
+            static_backend_latency="10ns",
+        )
     )
     system.tgen = PyTrafficGen(elastic_req=True)
     system.tgen.port = system.cxl_ctrl.upstream

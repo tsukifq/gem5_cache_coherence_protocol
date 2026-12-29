@@ -10,10 +10,44 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from benchmarks import ROOT, counters
-from profile_queue import BASE, LINE, NS, audit
+from profile_queue import BASE, LINE, NS, audit, fold_media
 
 CONFIG = ROOT / "configs/example/mesi_ex_media.py"
 COUNT = 8192
+
+
+def check_media(cfg, p):
+    """Validate both ends of each physical port before interpreting counters."""
+    q = cfg["system.cxl_ctrl"]
+    assert q["type"] == "CXLController"
+    assert bool(q.get("channel1", "")) == p.dual
+    assert ("system.cxl_channel1" in cfg) == p.dual
+    controllers = [("downstream", "system.mem_ctrls2")]
+    if p.dual:
+        controllers.append(("channel1", "system.cxl_channel1"))
+    region = f"{BASE}:{BASE + p.capacity_bytes}"
+    for channel, (port, key) in enumerate(controllers):
+        mem = cfg[key]
+        assert mem["type"] == "MemCtrl" and mem["dram"] == key + ".dram"
+        assert q[port] == key + ".port" and mem["port"] == "system.cxl_ctrl." + port
+        assert mem.getint("static_frontend_latency") == (5 if p.dual else 43) * NS
+        assert mem.getint("static_backend_latency") == (5 if p.dual else 10) * NS
+        dram = cfg[mem["dram"]]
+        for obj in (mem, dram):
+            assert cfg[obj["clk_domain"]].getint("clock") == NS
+        assert dram["type"] == "DRAMInterface" and dram["addr_mapping"] == (
+            "RoCoRaBaCh" if p.dual else "RoRaBaCoCh"
+        )
+        assert dram["range"] == (f"{region}:{channel}:{LINE}" if p.dual else region)
+        width = dram.getint("device_bus_width") * dram.getint("devices_per_rank")
+        assert width == (64 if p.dual else 32)
+        assert dram.getint("burst_length") * width == LINE * 8
+        assert dram.getint("banks_per_rank") == (16 if p.dual else 32)
+        assert dram.getint("tCK") == (625 if p.dual else 454)
+        assert dram.getint("tBURST") == (2500 if p.dual else 3632)
+        if p.dual:
+            assert all(dram.getint(k) == 13750 for k in ("tCL", "tRCD", "tRP"))
+            assert dram.getint("tRAS") == 32000 and dram.getint("tCCD_L") == 5000
 
 
 def _machine(folder, p):
@@ -21,21 +55,13 @@ def _machine(folder, p):
     assert cfg.read(folder / "config.ini")
     expected = f"{BASE}:{BASE + p.capacity_bytes}"
     assert cfg["system"]["mem_ranges"] == expected
-    assert cfg["system.mem_ctrls2.dram"]["range"] == expected
-    assert cfg["system.mem_ctrls2.dram"].getint("tBURST") == 3632
-    mem = cfg["system.mem_ctrls2"]
-    assert mem.getint("static_frontend_latency") == 43 * NS
-    assert mem.getint("static_backend_latency") == 10 * NS
+    check_media(cfg, p)
     gen = cfg["system.tgen"]
     assert gen["type"] == "PyTrafficGen" and gen.getboolean("elastic_req")
     assert gen.getint("max_outstanding_reqs") == 0
     q = cfg["system.cxl_ctrl"]
-    assert q["type"] == "CXLController" and q["policy"] == p.policy
-    assert (
-        q["upstream"] == "system.tgen.port"
-        and q["downstream"] == "system.mem_ctrls2.port"
-    )
-    for obj in (q, gen, mem):
+    assert q["policy"] == p.policy and q["upstream"] == "system.tgen.port"
+    for obj in (q, gen):
         assert cfg[obj["clk_domain"]].getint("clock") == NS
     for name in (
         "read_queue_depth",
@@ -102,6 +128,7 @@ def analyze(profile_path, outdir, read_pct, count=COUNT):
     assert count in (4096, 8192, 16384)
     assert int(observed) == count and int(target) == read_pct
     stats = counters((folder / "stats.txt").read_text())
+    fold_media(stats)
     end = stats["finalTick"]
     assert end == int(drained) and stats["simTicks"] == end
     q = audit(

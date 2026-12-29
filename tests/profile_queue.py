@@ -17,12 +17,40 @@ DIR = ("write", "read")
 OPS = ("accept", "reject", "send", "busy", "return", "done")
 
 
+def fold_media(stats):
+    """Sum only additive counters. Retain the raw second-channel values."""
+    if "system.cxl_channel1.readReqs" not in stats:
+        return stats
+    assert "cxl.folded" not in stats
+    stats["cxl.folded"] = 1
+    for field in (
+        "readReqs",
+        "writeReqs",
+        "readBursts",
+        "writeBursts",
+        "numRdRetry",
+        "numWrRetry",
+        "bytesReadSys",
+        "bytesWrittenSys",
+        "dram.readBursts",
+        "dram.writeBursts",
+        "dram.dramBytesRead",
+        "dram.dramBytesWritten",
+        "servicedByWrQ",
+        "mergedWrBursts",
+    ):
+        key = "system.mem_ctrls2." + field
+        stats[key] = stats.get(key, 0) + stats.get("system.cxl_channel1." + field, 0)
+    return stats
+
+
 @dataclass
 class Request:
     key: tuple
     accepted: int
     sent: int = 0
     returned: int = 0
+    residual: int = 0
 
 
 def _choose(p, pending, last, burst):
@@ -79,6 +107,8 @@ class _Replay:
         self.delay = (p.write_delay_ns * NS, p.read_delay_ns * NS)
         assert min(self.depth + self.service) > 0 and min(self.delay) >= 0
         self.pending = (deque(), deque())
+        self.history = deque()
+        self.writes = 0
         self.active = {}
         self.lines = set()
         self.retry = self.blocked = self.port = None
@@ -109,12 +139,27 @@ class _Replay:
             self.free,
             change,
         )
+        for c in self.windows(t):
+            c[op, d, (req.key[0] >> 6) & 1] += 1
         if op == "busy":
             self.blocked = i
             return
         self.blocked = None
         self.pending[d].popleft()
         req.sent = t
+        if getattr(self.p, "curve_limit_mbps", 0):
+            while self.history and self.history[0][0] <= t - 4096 * NS:
+                self.writes -= self.history.popleft()[1]
+            if d:
+                x = len(self.history) / 64
+                cap = self.p.curve_limit_mbps / 1000
+                rho = min(0.98, x / cap)
+                extra = x * self.p.curve_linear_ps
+                extra += max(0, self.writes / 64 - cap / 3) * self.p.curve_write_ps
+                extra += max(0, rho / (1 - rho) - 1) * self.p.curve_knee_ps
+                req.residual = int(min(1500000, extra) + 0.5)
+            self.writes += 1 - d
+            self.history.append((t, 1 - d))
         self.turn_ticks += self.overlap(self.free, self.free + change)
         self.free = t + self.service[d]
         self.service_ticks += self.overlap(t, self.free)
@@ -181,6 +226,17 @@ class _Replay:
                 # slot while that very transfer still occupies the datapath.
                 finish = max(req.sent + self.service[d], req.returned + self.delay[d])
                 assert req.returned and t % NS == 0 and t >= finish, (t, i, finish)
+                if getattr(self.p, "curve_limit_mbps", 0):
+                    ready = (
+                        (req.returned + NS - 1) // NS * NS
+                        + self.delay[d]
+                        + req.residual
+                    )
+                    # These benches never backpressure responses on this port.
+                    assert (
+                        t
+                        == (max(req.sent + self.service[d], ready) + NS - 1) // NS * NS
+                    )
                 if self.start < req.accepted <= self.end:
                     self.wait[d].append(req.sent - req.accepted)
                     self.latency[d].append(t - req.accepted)
@@ -221,6 +277,21 @@ class _Replay:
         assert self.now <= final["finalTick"] and stats["simFreq"] == NS * 10**9
         _crosscheck(self.roi, stats)
         _crosscheck(self.total, final)
+        if getattr(self.p, "dual", False):
+            for c, snapshot in ((self.roi, stats), (self.total, final)):
+                assert snapshot["cxl.folded"]
+                for d, name, op in ((1, "read", "Rd"), (0, "write", "Wr")):
+                    for key, field in (
+                        ("send", name + "Reqs"),
+                        ("busy", "num" + op + "Retry"),
+                    ):
+                        assert c[key, d, 1] == snapshot.get(
+                            "system.cxl_channel1." + field, 0
+                        )
+                        assert (
+                            c[key, d, 0] + c[key, d, 1]
+                            == snapshot["system.mem_ctrls2." + field]
+                        )
         result = {}
         for suffix, c in (("", self.roi), ("_total", self.total)):
             for prefix in ("", "read_", "write_"):
@@ -251,6 +322,18 @@ def audit(job, start, end, stats, final, *, require_port=True):
     """Only a traffic generator wired directly to the controller lacks PORT."""
     if not __debug__:
         raise RuntimeError("Queue checks require assertions")
+    if getattr(job.profile, "curve_limit_mbps", 0):
+        import configparser
+
+        cfg = configparser.ConfigParser(interpolation=None)
+        assert cfg.read(job.folder / "config.ini")
+        for k in (
+            "curve_limit_mbps",
+            "curve_linear_ps",
+            "curve_write_ps",
+            "curve_knee_ps",
+        ):
+            assert cfg["system.cxl_ctrl"].getint(k) == getattr(job.profile, k)
     with gzip.open(job.folder / "events.trace.gz", "rb") as stream:
         return _Replay(job.profile, start, end, require_port=require_port).check(
             stream, stats, final

@@ -133,7 +133,11 @@ def probe(job, start, end, stats):
     assert stats[mem + "writeReqs"] == 0
     cycles = (end - start) // 1000
     span = (latest - earliest) // 1000
-    ref = {(1, 3): 130, (1, 1): 200, (2, 3): 284}.get((home, mode))
+    ref = (
+        None
+        if getattr(job, "profile", None)
+        else {(1, 3): 130, (1, 1): 200, (2, 3): 284}.get((home, mode))
+    )
     return {
         "set": job.group,
         "placement": job.pool,

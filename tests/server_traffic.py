@@ -342,7 +342,16 @@ def _memory(stats, c, settled, profiled=False):
             # Accepted writebacks can remain in the DRAM controller below
             # its write-drain threshold even after Ruby has gone idle.
             pending = c["writes", i] - result[name + "_write_bursts"] - merged
-            assert 0 <= pending <= 64  # DDR5_4400_4x8 write_buffer_size
+            dual = i == 2 and "cxl.folded" in stats
+            assert 0 <= pending <= (256 if dual else 64)
+            if dual:
+                ch = "system.cxl_channel1."
+                second = (
+                    stats[ch + "writeReqs"]
+                    - stats[ch + "dram.writeBursts"]
+                    - stats.get(ch + "mergedWrBursts", 0)
+                )
+                assert 0 <= second <= 128 and 0 <= pending - second <= 128
             result[name + "_pending_write_bursts"] = pending
     return result
 

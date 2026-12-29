@@ -218,9 +218,11 @@ def connect(system, opts, credits, *, setup_home=None):
         else:
             controller = MemCtrl(dram=DDR3_1600_8x8(range=region))
         if i == 2 and getattr(opts, "device_profile", None):
-            from cxl_profile import make_controller
+            from cxl_profile import dual_media, make_controller
 
             system.cxl_ctrl = make_controller(opts.device_profile)
+            if opts.device_profile.dual:
+                controller = dual_media(system, region)
             system.cxl_ctrl.upstream = directory.memory_out_port
             controller.port = system.cxl_ctrl.downstream
         else:

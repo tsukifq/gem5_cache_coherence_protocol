@@ -49,8 +49,8 @@ def main():
     p.add_argument("--gap", type=int)
     p.add_argument("--depth", type=int)
     p.add_argument("--credits", type=int)
-    p.add_argument("--frontend", type=int, default=43)
-    p.add_argument("--socket-latency", type=int, default=34)
+    p.add_argument("--frontend", type=int)
+    p.add_argument("--socket-latency", type=int)
     p.add_argument("--cxl-latency", type=int)
     p.add_argument("--service", type=int)
     p.add_argument("--bi-read-forward", action="store_true")
@@ -83,6 +83,8 @@ def main():
         ("credits", "dma_credits", 64),
         ("cxl_latency", "link_latency_ns", 73),
         ("service", "link_service_ns", 4),
+        ("frontend", "host_frontend_ns", 43),
+        ("socket_latency", "socket_latency_ns", 34),
     ):
         if getattr(a, k) is None:
             setattr(a, k, getattr(profile, field, fallback))

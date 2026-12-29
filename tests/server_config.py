@@ -8,6 +8,7 @@ from collections import Counter
 from benchmarks import counters, roi_stats
 from numa_lru_cxl import BASE, SIZE
 from numa_unified import Case
+from profile_queue import fold_media
 
 
 def machine(job):
@@ -23,6 +24,7 @@ def machine(job):
     assert sys.getint("cache_line_size") == 64
     ranges = [f"{i * SIZE}:{(i + 1) * SIZE}" for i in range(3)]
     p = getattr(job, "profile", None)
+    dual = getattr(p, "dual", False)
     capacity = getattr(p, "capacity_bytes", SIZE)
     ranges[2] = f"{BASE}:{BASE + capacity}"
     assert sys["mem_ranges"].split() == ranges
@@ -78,7 +80,7 @@ def machine(job):
         ("L1Cache_Controller", 8),
         ("L2Cache_Controller", 2),
         ("RubyCache", 26),
-        ("DRAMInterface", 3),
+        ("DRAMInterface", 3 + int(dual)),
         ("DMA_Controller", 1),
         ("SnoopFilter_Controller", 1),
         ("Directory_Controller", 3),
@@ -123,6 +125,27 @@ def machine(job):
             "system.cxl_ctrl.upstream" if p and i == 2 else f"system.mem_ctrls{i}.port"
         )
         mc = cfg[f"system.mem_ctrls{i}"]
+        if i == 2 and dual:
+            for channel, key in enumerate(("system.mem_ctrls2", "system.cxl_channel1")):
+                mem = cfg[key]
+                dram = cfg[mem["dram"]]
+                assert (
+                    mem.getint("static_frontend_latency")
+                    == mem.getint("static_backend_latency")
+                    == 5000
+                )
+                assert ctrl[("downstream", "channel1")[channel]] == key + ".port"
+                assert dram["range"] == f"{region}:{channel}:64"
+                assert dram.getint("tCK") == 625 and dram.getint("tBURST") == 2500
+                assert (
+                    dram.getint("device_bus_width") * dram.getint("devices_per_rank")
+                    == 64
+                )
+                assert (
+                    dram.getint("burst_length") == 8
+                    and dram.getint("banks_per_rank") == 16
+                )
+            continue
         assert (
             mc.getint("static_frontend_latency") == 1000 * front
             and mc.getint("static_backend_latency") == 10000
@@ -224,4 +247,4 @@ def stats_for(job):
         and final["finalTick"] == finish + settle
     )
     assert all(stats[f"system.cpu{i}.commitStats0.numInsts"] > 0 for i in range(8))
-    return start, end, stats, final
+    return start, end, fold_media(stats), fold_media(final)

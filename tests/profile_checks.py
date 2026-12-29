@@ -51,6 +51,14 @@ def self_test():
             {"dma_credits": 0},
             {"issue_gap_ns": 0},
             {"dma_timeout_ns": -1},
+            {"media": "ddr4"},
+            {"curve_limit_mbps": 32470},
+            {"media": "dual_ddr4_3200", "curve_linear_ps": 1},
+            {"media": "dual_ddr4_3200", "curve_limit_mbps": 64001},
+            {"media": "dual_ddr4_3200", "curve_knee_ps": -1},
+            {"media": "dual_ddr4_3200", "curve_write_ps": 1.5},
+            {"host_frontend_ns": 0},
+            {"socket_latency_ns": False},
         )
     )
     with TemporaryDirectory() as tmp:
@@ -64,6 +72,11 @@ def self_test():
             raise AssertionError(f"Unexpectedly accepted {contents}")
         path.write_text('{"schema_version":1}')
         assert load_profile(path) == Profile()
+        assert not Profile().dual and not Profile().curve_limit_mbps
+        Profile(
+            media="dual_ddr4_3200", curve_limit_mbps=32470, curve_linear_ps=2676
+        ).save(path)
+        assert load_profile(path).dual and load_profile(path).curve_linear_ps == 2676
         p = Profile(
             capacity_mib=5,
             window_offset_mib=1,
