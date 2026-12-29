@@ -20,7 +20,17 @@ VARIANT=opt JOBS=4 ./tools/build riscv
 ./tools/cxl-device validate --sweep --jobs 4
 ```
 
-示例校准使用人为指定的目标。读延迟取同路 O3 冷读，写延迟取主机写回最快确认，带宽由独立的设备控制器和 DDR 压力测试测量。原有的[服务器缓存与持续设备读实验](results/numa-server.md)仍可用 `python3 tests/server.py --opt --jobs 4` 复现。该入口不启用新控制器。
+以上 P0 示例使用人为指定的目标。读延迟取同路 O3 冷读，写延迟取主机写回最快确认，带宽由独立的设备控制器和 DDR 压力测试测量。原有的[服务器缓存与持续设备读实验](results/numa-server.md)仍可用 `python3 tests/server.py --opt --jobs 4` 复现。该入口不启用新控制器。
+
+### 使用 Micron CZ120 实测曲线
+
+P1 提供 [CZ120 配置](configs/devices/cz120.json)、[校准方法和误差分析](results/cz120.md)、[离线交互图](results/cz120.html)与[公开数据来源](results/cz120-source.md)。在 CERN 单卡 MLC 曲线的 36 个留出点上，校正后的读延迟 MAPE 为 14.56%，完全留出的三组写入方式为 22.58%。双路 RV64 的跨路冷读低估 15.38%。该配置适合探索所测负载附近的变化，无法保证复现 EPYC 应用吞吐量。
+
+```bash
+./tools/cxl-device run --device-profile configs/devices/cz120.json --benchmark lu --activity clean
+./tools/cxl-device cz120 --jobs 4
+./tools/cxl-device cz120 --jobs 4 --analyze-only
+```
 
 此前的小缓存实验覆盖侧带读写与短时共享访问，详见[四个多线程基准的性能和一致性结果](results/numa-unified-bench.md)及[离线交互报告](results/numa-unified-bench.html)。
 

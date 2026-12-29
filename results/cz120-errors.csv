@@ -1,0 +1,17 @@
+metric,total,comparable,bias_pct,mape_pct,worst_abs_pct,uncorrected_mape_pct
+loaded_ns_train,17,17,-0.3997,4.317,11.9169,26.8062
+loaded_ns_holdout,36,36,11.4005,14.5606,68.1664,22.5026
+loaded_ns_holdout_clear,24,24,11.0536,15.7698,68.1664,26.099
+loaded_ns_holdout_seen_family,16,16,-1.603,4.5389,12.8144,28.5904
+loaded_ns_holdout_new_family,20,20,21.8033,22.578,68.1664,17.6325
+loaded_ns_holdout_knee,8,8,18.2465,26.5792,68.1664,40.7745
+loaded_ns_holdout_0:1_nt1,6,6,-4.7056,4.7056,8.8588,34.8548
+loaded_ns_holdout_1:1_nt0,8,8,13.0251,14.9618,45.3141,16.4541
+loaded_ns_holdout_1:1_nt1,8,8,25.5351,25.5351,68.1664,14.3713
+loaded_ns_holdout_2:1_nt0,10,10,0.2585,4.4389,12.8144,24.8318
+loaded_ns_holdout_2:1_nt1,4,4,31.8961,31.8961,65.9709,26.5114
+plateau_GBs_holdout,3,3,-10.6251,10.6251,13.3093,
+o3_loaded_proxy_ns,28,16,-13.6318,16.5065,20.1231,
+o3_loaded_wire_proxy_ns,28,16,-13.5453,16.421,20.1208,
+o3_loaded_proxy_mix_within_5pp_ns,24,14,-12.9772,16.2626,20.1231,
+stream_platform_GBs,4,4,-81.1751,81.1751,82.8368,

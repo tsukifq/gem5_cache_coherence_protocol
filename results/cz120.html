@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Micron CZ120 · CXL.mem 实测校准与验证</title>
+<style>
+:root{--ink:#172d41;--faint:#55697a;--edge:#dce4e8;--panel:#fff;--paper:#f3f6f7;--teal:#00766d;--amber:#b35318;--blue:#465e96;--tint:#e9f5f2}
+*{box-sizing:border-box}
+body{margin:0 auto;padding:30px 24px 44px;max-width:1200px;color:var(--ink);background:var(--paper);font:15px/1.66 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(24px,3.6vw,38px);line-height:1.28;margin:8px 0}h2{font-size:20px;line-height:1.4}h3{font-size:15px}
+p,small,footer,summary{color:var(--faint);font-size:13px}p{margin-top:7px}
+header{border-top:4px solid var(--teal);padding:16px 0}
+.tag{color:var(--teal);letter-spacing:1.7px;font-weight:700;font-size:12px}
+.flex{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.card{background:var(--panel);border:1px solid var(--edge);border-radius:12px;padding:22px;margin-top:15px;min-width:0}
+.layout{display:grid;grid-template-columns:minmax(0,1.95fr) minmax(325px,1fr);gap:20px;margin:18px 0 6px;align-items:start}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:15px}
+.filters,.legend{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:13px}
+.filters{margin:12px 0 4px}.legend{gap:6px 16px;color:var(--faint);margin-bottom:6px}
+.legend i{display:inline-block;width:10px;height:10px;margin-right:6px;background:var(--ink);border-radius:100%}
+.legend i.muted{opacity:.34}.legend i.train{background:var(--amber);border-radius:1px}.legend i.test{background:var(--teal);border-radius:1px;transform:rotate(45deg)}
+button,select{cursor:pointer;border:1px solid var(--edge);padding:6px 11px;border-radius:6px;background:var(--panel);color:var(--ink);font:inherit}
+button:hover,select:hover{border-color:var(--teal)}button[aria-pressed=true]{background:var(--teal);border-color:var(--teal);color:white}
+label{font-size:13px;color:var(--faint)}select{margin-left:5px}button:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid var(--amber);outline-offset:3px}
+.kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.kpis article{border-left:2px solid var(--teal);padding-left:12px}
+.kpis strong{display:block;font-size:clamp(21px,3vw,30px);font-weight:650;line-height:1.4}.kpis small{display:block}
+svg{display:block;width:100%;overflow:visible;font:12px system-ui;fill:var(--faint)}
+text{font-variant-numeric:tabular-nums}.axis{stroke:var(--edge);stroke-width:1px}svg [tabindex]:focus{stroke:var(--amber);stroke-width:3}
+.chart{min-width:0;position:relative}.tip{position:absolute;background:var(--ink);color:white;padding:7px 12px;font-size:12px;border-radius:6px;pointer-events:none;max-width:240px;z-index:2}
+.scroll{overflow:auto}table{border-collapse:collapse;width:100%;margin:8px 0;font-size:13px;white-space:nowrap}
+th,td{padding:8px 6px;border-bottom:1px solid var(--edge);text-align:right}th:first-child,td:first-child{text-align:left}th{font-size:12px;font-weight:550;color:var(--faint)}
+.active{background:var(--tint)}.notice{padding:9px 13px;background:var(--tint);color:var(--teal);font-size:13px;border-radius:6px}
+summary{cursor:pointer;color:var(--teal);margin-top:14px}
+footer{margin-top:18px}a{color:var(--teal);margin-right:12px}strong{color:var(--ink)}
+@media(max-width:960px){.layout,.split{grid-template-columns:1fr}.split{gap:0}.layout{gap:10px}}
+@media(max-width:590px){body{padding:14px 10px}.card{padding:15px 12px}.kpis{gap:5px}.kpis article{padding-left:7px}.kpis small{font-size:11px}.kpis strong{font-size:19px}select{padding:6px}h2{font-size:18px}}
+</style></head>
+<body><header>
+<div class="tag">P1　/　GEM5 V23.1　/　CXL.MEM</div>
+<h1>Micron CZ120 实测校准与验证</h1>
+<p>实机为 CERN 的双路 AMD EPYC 9454 与 256 GB Type-3 扩展卡。分别检查端点负载曲线和双路 RISC-V 的 CPU 访问结果。</p>
+</header>
+<div class="kpis" id="kpis"></div>
+<section class="card"><h2>01　负载下的读延迟</h2>
+<p>参考点取自 CERN 图 4。模拟用独立流量源驱动双通道 DDR4，前景串行读的测量结果加上统一的 MLC 时间偏移<span id="offset"></span>。此图不经过 O3 内核。写入方式沿用实测分组，模拟端按读写比例注入缓存行请求，未区分主机写指令。</p>
+<div class="filters" id="mix" role="group" aria-label="背景读写比例与写入方式"></div>
+<div class="layout"><div>
+<div class="legend"><span><i></i>公开读数</span><span><i class="muted"></i>饱和读数</span><span><i class="train"></i>模拟训练点</span><span><i class="test"></i>模拟留出点</span></div>
+<div class="chart" id="load"></div><label><input type="checkbox" id="zoom">隐藏饱和区参考点以放大非饱和区</label>
+<p>横轴使用各次模拟达到的吞吐量。连线仅引导读图。悬停、点按或聚焦标记可查数值。饱和区同一吞吐可能有多种延迟。</p>
+</div><div><h3>各读写比例的留出误差</h3>
+<div class="scroll" id="summary"></div>
+<p>平均绝对百分比误差（MAPE）按可比较点等权计算。误差基于模拟达到的同一吞吐量处的实测插值。“可比 / 留出”显示有误差值的留出点数及全部留出点数。空值不计为零。</p>
+<p>校正前后都使用相同的双通道、服务速率和计时偏移。校正只改变读响应的负载相关延迟。</p>
+<p class="notice" id="current" aria-live="polite"></p></div></div>
+<details><summary>查看所选比例的逐点数据</summary><div class="scroll" id="detail"></div>
+<p>目标值用于匹配负载。误差相对同吞吐量的实测插值，正值表示模拟读延迟更长。</p></details>
+</section>
+<div class="split">
+<section class="card"><h2>02　O3 冷读</h2>
+<p>双 Socket，每路 4 个 RiscvO3CPU。单核通过依赖读测量从 CPU 到内存的完整访问路径。近端与远端按物理 Home 所在路区分。</p>
+<div class="scroll" id="latency"></div>
+<p>实测 CXL 取自表 1b 的 NUMA 节点 2。冷读与 MLC 的前景线程采用不同测量方法，误差分别报告。</p>
+</section>
+<section class="card"><h2>03　O3 访问并发度</h2>
+<div class="filters"><label>读比例<select id="pct"></select></label><label>指标<select id="metric">
+<option value="3">有效带宽</option><option value="4">链路数据带宽</option><option value="5">读首字延迟</option></select></label>
+<label id="batchLabel">探针<select id="batch"></select></label></div>
+<div class="legend"><span><i style="background:var(--teal)"></i>顺序访问</span><span><i style="background:var(--blue);border-radius:1px"></i>随机访问</span></div>
+<div class="chart" id="o3"></div>
+<div class="scroll" id="cpu"></div>
+<p id="cpuNote"></p>
+<p>有效带宽计程序实际访问字节，链路带宽计缓存行数据，含写分配读。纯写没有读首字延迟。图中线程数只对应当前 O3 模型，公开 MLC 图未披露相同线程配置。</p>
+</section>
+</div>
+<div class="split">
+<section class="card"><h2>04　端点饱和带宽</h2>
+<p>独立压力测试，单位 GB/s。实测取每组饱和区的横轴中位数。相同读写比例共用一次模拟。</p>
+<div class="scroll" id="plateau"></div></section>
+<section class="card"><h2>05　顺序内核的整机差异</h2>
+<p>有效带宽，单位 GB/s。8 核 RV64 标量冷遍历与 CERN 图 5 的 NUMA 结果。实机线程数未知。</p>
+<div class="scroll" id="stream"></div></section></div>
+<section class="card"><h2>06　O3 并发负载下的读延迟</h2>
+<p>近端一个核串行追指针，其余核产生背景流量。常规写按一次写分配和一次写回估算 MLC 带宽，同时列出链路实际流量。读占比偏差以百分点计。实测插值仅用于跨平台对照，横轴超出范围时留空。</p>
+<div class="scroll" id="loaded"></div></section>
+<footer><a href="cz120-source.md">数字化方法</a><a href="https://doi.org/10.5281/zenodo.14629426">CERN 原报告</a>
+<a href="cz120-reference.csv">实测读数</a><a href="cz120-curve.csv">负载曲线</a><a href="cz120-latency.csv">冷读</a><a href="cz120-cpu.csv">O3 访问</a>
+<p>实机与仿真平台的处理器、缓存、软件和地址规模存在差异。留出误差只描述所列观测范围。</p>
+</footer>
+<script>
+'use strict';
+const {groups,latency,cpu,offset,plateau,loaded,stream}={"groups":[{"ratio":"2:1","nt":0,"ref":[[1.34,245.0,false,false],[2.56,248.0,false,false],[3.66,248.0,false,false],[4.71,252.0,false,false],[5.99,256.0,false,false],[8.37,267.0,false,false],[11.63,278.0,false,false],[14.36,293.0,false,false],[16.34,304.0,false,false],[19.42,319.0,false,false],[22.5,334.0,false,false],[24.19,345.0,false,false],[25.17,356.0,false,false],[26.28,367.0,false,false],[27.56,382.0,false,false],[28.84,416.0,false,false],[30.29,494.0,false,false],[31.51,807.0,false,false],[31.74,888.0,false,false],[31.98,1019.0,false,false],[32.56,1067.0,true,true],[32.56,1108.0,true,true],[32.62,1149.0,true,true],[32.15,1171.0,true,true],[32.15,1205.0,true,true],[32.38,1394.0,true,true]],"sim":[[1.334691,246.79123,"train",0.7311,1.34,245.0,245.0,-0.0551],[2.548645,253.69664,"holdout",2.3086,2.56,248.0,247.9721,-0.5725],[3.64368,259.32856,"train",4.568,3.66,248.0,248.0,-0.2736],[4.689954,263.42918,"holdout",4.5671,4.71,252.0,251.9236,-0.7397],[5.967444,265.64906,"train",3.7977,5.99,256.0,255.9295,-0.7579],[8.340415,275.27698,"holdout",3.1528,8.37,267.0,266.8633,-6.1761],[11.593818,284.97034,"train",2.5524,11.63,278.0,277.8779,-7.0671],[14.321395,297.5251,"holdout",1.618,14.36,293.0,292.7879,-12.496],[16.296869,304.30762,"train",0.1802,16.34,304.0,303.7604,-16.0798],[19.359657,317.53179,"holdout",-0.3685,19.42,319.0,318.7061,-17.1867],[22.452428,340.51162,"train",2.0204,22.5,334.0,333.7683,-19.1661],[24.110403,355.11224,"holdout",3.0859,24.19,345.0,344.4819,-25.4436],[25.082055,369.74974,"train",4.1511,25.17,356.0,355.0129,-26.6365],[26.191398,379.31252,"holdout",3.6028,26.28,367.0,366.122,-28.0873],[27.47382,396.28501,"train",4.0145,27.56,382.0,380.9901,-30.5401],[28.617412,431.21472,"holdout",5.1519,28.84,416.0,410.0875,-34.7302],[30.201366,499.5135,"train",2.1015,30.29,494.0,489.2321,-44.8543],[31.108197,649.57723,"holdout",-7.7193,31.98,1019.0,703.9145,-58.1416],[31.119335,622.54652,"train",-11.9169,31.74,888.0,706.772,-66.9609],[31.294048,655.2835,"holdout",-12.8144,31.51,807.0,751.5959,-64.744]]},{"ratio":"1:1","nt":0,"ref":[[7.91,256.0,false,true],[11.16,271.0,false,true],[15.41,304.0,false,true],[19.01,334.0,false,false],[21.57,353.0,false,false],[25.7,390.0,false,false],[29.71,479.0,false,true],[31.69,762.0,false,false],[32.62,1465.0,true,true],[32.56,1521.0,true,true],[32.62,1688.0,true,true]],"sim":[[7.881828,273.90561,"holdout",6.9944,7.91,256.0,256.0,-0.2754],[11.122476,286.45786,"holdout",5.7716,11.16,271.0,270.8268,-6.2024],[15.360703,302.74056,"holdout",-0.2887,15.41,304.0,303.6172,-13.6638],[18.951398,321.75145,"holdout",-3.5262,19.01,334.0,333.5116,-21.7219],[21.495171,338.58724,"holdout",-3.9318,21.57,353.0,352.4446,-25.4423],[25.586055,422.82733,"holdout",8.7018,25.7,390.0,388.9792,-30.52],[29.492611,689.0435,"holdout",45.3141,29.71,479.0,474.1752,-16.9521],[29.574666,690.9835,"holdout",45.1657,31.69,762.0,475.9963,-16.8548]]},{"ratio":"0:1","nt":1,"ref":[[9.53,289.0,false,false],[10.29,300.0,false,false],[10.76,304.0,false,false],[11.34,308.0,false,false],[12.03,319.0,false,false],[12.79,338.0,false,false],[13.66,375.0,false,false],[14.59,412.0,false,false],[15.81,453.0,false,false],[17.15,524.0,false,false],[18.78,557.0,false,false],[20.76,591.0,false,false],[23.2,628.0,false,false],[23.6,1387.0,true,true],[23.6,1469.0,true,true],[23.6,1688.0,true,true],[23.6,1752.0,true,true],[23.6,1789.0,true,true]],"sim":[[9.500844,274.20212,"train",-5.1204,9.53,289.0,289.0,-12.4997],[10.260145,275.74261,"holdout",-7.9532,10.29,300.0,299.5679,-17.6929],[10.726916,280.45581,"train",-7.6593,10.76,304.0,303.7184,-18.3221],[11.303096,285.72699,"holdout",-7.1548,11.34,308.0,307.7455,-19.1296],[11.977487,310.07007,"train",-2.5436,12.03,319.0,318.1628,-20.8107],[12.722069,335.19655,"holdout",-0.3286,12.79,338.0,336.3017,-25.2658],[13.580507,355.92064,"train",-4.2244,13.66,375.0,371.6193,-32.7301],[14.496261,395.98822,"holdout",-3.0084,14.59,412.0,408.2706,-38.469],[15.704519,428.28324,"train",-4.7106,15.81,453.0,449.4551,-44.5596],[17.031597,471.86193,"holdout",-8.8588,17.15,524.0,517.7264,-51.3842],[18.647153,532.60331,"train",-3.9161,18.78,557.0,554.3105,-54.3601],[20.6206,583.13409,"holdout",-0.9297,20.76,591.0,588.6063,-57.187],[23.038049,682.97119,"train",9.1803,23.2,628.0,625.5442,-60.0313]]},{"ratio":"1:1","nt":1,"ref":[[13.08,297.0,false,true],[16.92,297.0,false,true],[18.49,308.0,false,true],[20.41,315.0,false,true],[25.7,356.0,false,true],[27.97,375.0,false,true],[31.86,460.0,false,false],[34.13,740.0,false,false],[34.19,881.0,true,true],[34.3,981.0,true,true]],"sim":[[13.032724,301.49993,"holdout",1.5151,13.08,297.0,297.0,-13.386],[16.902629,304.91656,"holdout",2.6655,16.92,297.0,297.0,-14.0706],[18.424934,321.61438,"holdout",4.575,18.49,308.0,307.5441,-14.9419],[20.31112,331.3835,"holdout",5.3216,20.41,315.0,314.6395,-16.9378],[25.586055,422.82733,"holdout",19.0671,25.7,356.0,355.1169,-23.887],[27.824841,503.96213,"holdout",34.8267,27.97,375.0,373.785,-25.1343],[29.565607,689.1635,"holdout",68.1438,31.86,460.0,409.8654,-3.5451],[29.69426,693.9835,"holdout",68.1664,34.13,740.0,412.6766,-3.068]]},{"ratio":"2:1","nt":1,"ref":[[22.33,315.0,false,true],[27.56,353.0,false,true],[31.1,412.0,false,false],[33.55,758.0,false,false],[34.53,1260.0,true,true],[34.53,1309.0,true,true]],"sim":[[22.353948,336.94498,"holdout",6.9076,22.33,315.0,315.174,-13.4349],[27.47382,396.28501,"holdout",12.4615,27.56,353.0,352.3738,-24.8325],[30.941109,582.28104,"holdout",42.2446,31.1,412.0,409.3518,-31.4309],[31.210398,709.67654,"holdout",65.9709,33.55,758.0,427.5909,-36.3474]]}],"plateau":[["2:1",0,"train",32.47,31.223679,-3.8384],["1:1",0,"holdout",32.62,29.687229,-8.9907],["0:1",1,"train",23.6,23.630879,0.1308],["1:1",1,"holdout",34.245,29.687229,-13.3093],["2:1",1,"holdout",34.53,31.223679,-9.5752]],"loaded":[[64,50,1,"seq",0.97692,194.64828,1.00032,null,null,2.4074],[64,0,1,"seq",1.56444,197.32192,1.55413,null,null,-0.422],[64,50,2,"seq",1.65058,198.85926,1.64772,245.7567,-19.0829,-0.1396],[64,0,2,"seq",2.70011,203.9641,2.67835,null,null,-0.4558],[64,50,3,"seq",2.25896,200.91351,2.26023,247.2629,-18.745,0.0364],[64,0,3,"seq",3.77994,206.19926,3.79702,null,null,0.2378],[64,50,4,"seq",2.65206,200.56707,2.75546,248.0,-19.1262,2.9749],[64,0,4,"seq",4.28327,208.21583,4.58437,null,null,3.7866],[64,50,7,"seq",3.60775,202.99379,4.21728,250.123,-18.8424,12.3616],[64,0,7,"seq",5.24184,211.13391,6.97057,null,null,17.5283],[64,50,1,"rand",0.98029,192.64789,1.00323,null,null,2.3681],[64,0,1,"rand",1.5412,196.10049,1.54714,null,null,0.2442],[64,50,2,"rand",1.65133,196.31563,1.65428,245.7728,-20.1231,0.1404],[64,0,2,"rand",2.70279,201.77221,2.69089,null,null,-0.2493],[64,50,3,"rand",2.26415,200.00572,2.28288,247.3186,-19.1303,0.6422],[64,0,3,"rand",3.75393,206.53179,3.7952,null,null,0.5908],[64,50,4,"rand",2.68575,201.75964,2.78305,248.0,-18.6453,2.7586],[64,0,4,"rand",4.30513,208.7427,4.60125,null,null,3.7171],[64,50,7,"rand",3.61339,206.16455,4.22587,250.1557,-17.5855,12.3621],[64,0,7,"rand",5.25771,210.89581,6.96867,null,null,17.2676],[8,50,3,"seq",3.00281,208.85475,3.00208,248.0,-15.7844,-0.0236],[8,50,3,"rand",3.02424,206.52507,3.02475,248.0,-16.7238,0.0127],[8,0,3,"seq",17.46295,272.54977,17.44676,320.973,-15.0864,-0.0449],[8,0,3,"rand",17.20923,275.3374,17.17978,318.7482,-13.6191,-0.093],[8,50,7,"seq",5.33253,217.97296,5.34444,253.9826,-14.178,0.151],[8,50,7,"rand",5.29099,217.27887,5.32833,253.9323,-14.4343,0.4993],[8,0,7,"seq",26.2946,448.95781,26.28798,403.0499,11.3901,-0.0609],[8,0,7,"rand",26.14319,446.44118,26.15102,400.0102,11.6075,0.0151]],"stream":[["Copy",21.2889,3.65385,-82.8368],["Scale",21.3069,3.87535,-81.8118],["Add",23.9745,4.79005,-80.0202],["Triad",23.9742,4.78727,-80.0316]],"latency":[["dram1","near",111.3,111.7339,0.3898,"train",2048],["dram1","far",206.5,204.667,-0.8877,"train",2048],["cxl","near",176.4,185.7114,5.2786,"train",2048],["dram1","near",111.3,111.2094,-0.0814,"holdout",8192],["dram1","far",206.5,204.5613,-0.9388,"holdout",8192],["cxl","near",176.4,185.3944,5.0989,"holdout",8192],["cxl","far",328.7,278.1453,-15.3802,"holdout",8192]],"cpu":[[1,0,"rand",0.62039,1.14527,null,64,1,32768],[1,0,"seq",0.62934,1.16174,null,64,1,32768],[1,50,"rand",0.51879,0.73832,190.124,64,1,32768],[1,50,"seq",0.5248,0.74679,187.1277,64,1,32768],[1,100,"rand",0.56786,0.56786,189.2201,64,1,32768],[1,100,"seq",0.5766,0.5766,185.5371,64,1,32768],[2,0,"rand",1.2073,2.19391,null,64,1,32768],[2,0,"seq",1.20067,2.1815,null,64,1,32768],[2,50,"rand",1.01212,1.42506,194.7939,64,1,32768],[2,50,"seq",1.01622,1.43132,195.799,64,1,32768],[2,100,"rand",1.11347,1.11347,192.826,64,1,32768],[2,100,"seq",1.10636,1.10636,194.954,64,1,32768],[4,0,"rand",2.31307,4.06946,null,64,1,32768],[4,0,"seq",2.30995,4.06271,null,64,1,32768],[4,50,"rand",1.96589,2.71198,201.2857,64,1,32768],[4,50,"seq",1.96497,2.71059,203.7786,64,1,32768],[4,100,"rand",2.16423,2.16423,198.5203,64,1,32768],[4,100,"seq",2.13528,2.13528,202.8559,64,1,32768],[8,0,"rand",3.24632,5.3346,null,64,1,32768],[8,0,"seq",3.23415,5.31265,null,64,1,32768],[8,50,"rand",2.95729,3.90744,253.8107,64,1,32768],[8,50,"seq",2.96459,3.91753,252.1713,64,1,32768],[8,100,"rand",3.19466,3.19466,249.7873,64,1,32768],[8,100,"seq",3.16736,3.16736,251.4535,64,1,32768]],"offset":185.2635};
+const el=id=>document.getElementById(id);
+if(offset!=null)el("offset").textContent="（"+offset.toFixed(2)+" ns）";
+const fmt=(x,d=2)=>x==null?'—':x.toFixed(d);
+const pct=(v,signed=false)=>v==null?'—':(signed&&v>0?'+':'')+fmt(v)+'%';
+const mix=g=>g.ratio+' '+(g.nt?'非临时写':'常规写');
+const split=s=>s==='train'?'训练':'留出';
+const unique=arr=>[...new Set(arr)];
+const errors=rows=>rows.filter(r=>r[2]==='holdout'&&r[3]!=null).map(r=>Math.abs(r[3]));
+const mean=arr=>arr.length?arr.reduce((a,b)=>a+b,0)/arr.length:null;
+function table(id,titles,rows,active=-1){
+ el(id).innerHTML='<table><thead><tr>'+titles.map(v=>'<th scope="col">'+v+'</th>').join('')+'</tr></thead><tbody>'+
+ rows.map((r,i)=>'<tr'+(active===i?' class="active"':'')+'>'+r.map(v=>'<td>'+v+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
+}
+const all=groups.flatMap(g=>g.sim),valid=errors(all),hold=all.filter(r=>r[2]==='holdout').length;
+const kpis=[[pct(mean(valid)),'曲线留出 MAPE'],[valid.length+' / '+hold,'可比 / 全部留出点'],[cpu.length+' 组','O3 并发测试']];
+el('kpis').innerHTML=kpis.map(([v,n])=>'<article><small>'+n+'</small><strong>'+v+'</strong></article>').join('');
+function graph(id,series,xName,yName,xticks){
+ const node=el(id),width=Math.max(255,node.clientWidth),height=id==='load'?335:248;
+ const left=45,right=width-17,top=26,bottom=height-43;
+ const dots=series.flatMap(s=>s.points).filter(p=>p.y!=null);
+ if(!dots.length){node.innerHTML='<p class="notice">该组没有可用读数。</p>';return;}
+ const ymax=Math.max(...dots.map(p=>p.y),0.01),span=10**Math.floor(Math.log10(ymax));
+ const step=[.2,.25,.4,.5,1,2,2.5].map(f=>f*span).find(v=>v*5>=ymax),ytop=step*Math.ceil(ymax/step);
+ const xmax=Math.max(...dots.map(p=>p.x)),xstep=width<420?10:5;
+ const xlimit=xticks?Math.max(...xticks):Math.ceil(xmax/xstep)*xstep;
+ const X=x=>left+(right-left)*x/xlimit,Y=y=>bottom-(bottom-top)*y/ytop;
+ const line=(x,y,x2,y2)=>'<line class="axis" x1="'+x+'" y1="'+y+'" x2="'+x2+'" y2="'+y2+'"/>';
+ const label=(x,y,t,anchor='middle')=>'<text text-anchor="'+anchor+'" x="'+x+'" y="'+y+'">'+t+'</text>';
+ let svg='<svg role="group" aria-label="'+xName+'与'+yName+'" viewBox="0 0 '+width+' '+height+'">'+label(left,13,yName,'start')+label((right+left)/2,height-3,xName);
+ for(let i=0;i<=Math.round(ytop/step);i++){
+  const y=Y(step*i);svg+=line(left,y,right,y)+label(left-7,y+4,+fmt(step*i,3),'end');
+ }
+ const ticks=xticks||Array.from({length:1+xlimit/xstep},(_,i)=>xstep*i);
+ for(const v of ticks)svg+=line(X(v),top,X(v),bottom)+label(X(v),bottom+17,v);
+ for(const s of series){
+  const pts=s.points.filter(p=>p.y!=null);
+  if(s.connect&&pts.length>1)svg+='<polyline stroke="'+s.color+'" stroke-width="2" fill="none" points="'+pts.map(p=>X(p.x)+','+Y(p.y)).join(' ')+'"/>';
+  for(const p of pts){
+   const a='fill="'+(p.color||s.color)+'" opacity="'+(p.alpha||1)+'" stroke="white" stroke-width="1"';
+   svg+='<g tabindex="0" data-tip="'+p.tip+'" aria-label="'+p.tip+'" transform="translate('+X(p.x)+' '+Y(p.y)+')">';
+   svg+=p.shape?'<rect x="-4" y="-4" width="8" height="8" transform="rotate('+(p.shape==='diamond'?45:0)+')" '+a+'/>':'<circle r="5" '+a+'/>';
+   svg+='</g>';
+  }
+ }
+ node.innerHTML=svg+'</svg><div hidden class="tip" role="tooltip"></div>';
+ const tooltip=node.querySelector('.tip');
+ for(const mark of node.querySelectorAll('[data-tip]')){
+  function show(){
+   tooltip.textContent=mark.dataset.tip;tooltip.hidden=false;
+   const a=mark.getBoundingClientRect(),b=node.getBoundingClientRect();
+   tooltip.style.left=Math.max(0,Math.min(width-tooltip.offsetWidth,a.left-b.left+10))+'px';
+   tooltip.style.top=Math.max(0,a.top-b.top-tooltip.offsetHeight-5)+'px';
+  }
+  mark.onpointerenter=mark.onfocus=mark.onclick=show;
+  mark.onpointerleave=mark.onblur=()=>{tooltip.hidden=true};
+ }
+}
+let selected=groups.findIndex(g=>errors(g.sim).length>0);
+if(selected<0)selected=0;
+function drawLoad(){
+ const g=groups[selected];
+ Array.from(el('mix').children).forEach((b,i)=>b.setAttribute('aria-pressed',i===selected));
+ const reference=g.ref.filter(r=>!el('zoom').checked||!r[2]).map(([x,y,s,u])=>({x,y,alpha:s ? .32 : 1,
+   tip:(s?'饱和区':u?'实测 · 标记重叠':'实测')+'　'+fmt(x)+' GB/s　'+y+' ns'}));
+ const model=g.sim.map(([x,y,k,e])=>({x,y,color:k==='train'?'var(--amber)':'var(--teal)',shape:k==='train'?'square':'diamond',
+   tip:split(k)+'　'+fmt(x)+' GB/s　'+fmt(y,1)+' ns　误差 '+pct(e,true)}));
+ graph('load',[{points:reference,color:'var(--ink)'},{points:model,color:'var(--teal)',connect:true}],'带宽（GB/s）','读延迟（ns）');
+ table('summary',['背景读写比','可比 / 留出','校正前 MAPE','校正后 MAPE'],groups.map(z=>{
+  const a=errors(z.sim),base=z.sim.filter(r=>r[2]==='holdout'&&r[3]!=null&&r[7]!=null).map(r=>Math.abs(r[7]));
+  return [mix(z),a.length+' / '+z.sim.filter(r=>r[2]==='holdout').length,pct(mean(base)),pct(mean(a))];
+ }),selected);
+ const n=errors(g.sim).length;
+ el('current').textContent=mix(g)+'，公开读数 '+g.ref.length+' 个，模拟 '+g.sim.length+' 个。其中有 '+n+' 个可比留出点。';
+ table('detail',['分组','目标 GB/s','目标 ns','模拟 GB/s','模拟 ns','同吞吐参考 ns','相对误差'],g.sim.map(([x,y,k,e,tx,ty,iy])=>[split(k),fmt(tx),fmt(ty,1),fmt(x),fmt(y,1),fmt(iy,1),pct(e,true)]));
+}
+groups.forEach((g,i)=>{
+ const b=document.createElement('button');b.textContent=mix(g);b.onclick=()=>{selected=i;drawLoad()};el('mix').append(b);
+});
+el('zoom').onchange=drawLoad;
+table('plateau',['背景读写比','分组','实测','模拟','误差'],plateau.map(([ratio,nt,k,a,b,e])=>[mix({ratio,nt}),split(k),fmt(a),fmt(b),pct(e,true)]));
+table('stream',['内核','实测','模拟','差异'],stream.map(([k,a,b,e])=>[k,fmt(a),fmt(b),pct(e,true)]));
+table('loaded',['字节/行','逻辑读','背景核','模式','链路 GB/s','估算 GB/s','读占比偏差','模拟 ns','参考 ns','差异'],
+ loaded.map(([w,p,t,pat,v,l,g,r,e,d])=>[w,p+'%',t,pat==='seq'?'顺序':'随机',fmt(v),fmt(g),fmt(d),fmt(l),fmt(r),pct(e,true)]));
+table('latency',['路径','行数','分组','实测 ns','模拟 ns','误差'],latency.map(([pool,side,r,t,e,k,n])=>[
+ (pool==='cxl'?'CXL':'DRAM')+(side==='near'?' 近端':' 跨路'),n||'—',split(k),fmt(r,1),fmt(t),pct(e,true)]));
+const batch=r=>[r[6],r[7],r[8]].join('-'),specs=unique(cpu.map(batch));
+function describe(key){
+ const [w,c,n]=key.split('-').map(Number);
+ return [w?w+' B/行':'',c?'紧凑缓存':'标准缓存',n?n.toLocaleString('en-US')+' 行':''].filter(Boolean).join(' · ');
+}
+function options(id,values,label){
+ const sel=el(id),prior=sel.value;sel.innerHTML=values.map(v=>'<option value="'+v+'">'+label(v)+'</option>').join('');
+ if(values.map(String).includes(prior))sel.value=prior;
+}
+options('batch',specs,describe);el('batchLabel').hidden=specs.length===1;
+function drawCpu(){
+ const rows=cpu.filter(r=>batch(r)===el('batch').value);
+ options('pct',unique(rows.map(r=>r[1])).sort((a,b)=>b-a),p=>p+'%');
+ const selected=rows.filter(r=>r[1]===+el('pct').value),k=+el('metric').value;
+ const workers=unique(selected.map(r=>r[0])),unit=k===5?'ns':'GB/s';
+ const plots=['seq','rand'].map((name,i)=>({connect:true,color:i?'var(--blue)':'var(--teal)',
+  points:selected.filter(r=>r[2]===name).map(r=>({x:r[0],y:r[k],shape:i?'square':'',
+    tip:(i?'随机':'顺序')+'　'+r[0]+' 线程　'+fmt(r[k])+' '+unit}))}));
+ graph('o3',plots,'活跃线程数',k===5?'读首字延迟（ns）':'带宽（GB/s）',workers);
+ table('cpu',['线程','顺序 '+unit,'随机 '+unit,'随机相对顺序'],workers.map(t=>{
+   const [a,b]=plots.map(s=>s.points.find(p=>p.x===t)?.y);
+   return [t,fmt(a),fmt(b),a&&b!=null?pct((b/a-1)*100,true):'—'];
+ }));
+ el('cpuNote').textContent=describe(el('batch').value);
+}
+for(const id of ['metric','pct','batch'])el(id).onchange=drawCpu;
+function redraw(){drawLoad();drawCpu()}
+window.addEventListener('resize',redraw);redraw();
+</script></body></html>
