@@ -10,6 +10,8 @@
 
 使用双 Socket、每路 4 核并同时访问普通 DRAM 与 CXL.mem 时，请从[双路统一配置与验证报告](results/numa-unified.md)开始。
 
+查看[四个多线程基准的性能和一致性结果](results/numa-unified-bench.md)，或下载[离线交互报告](results/numa-unified-bench.html)切换工作负载、数组放置、迁移策略和设备读写方式。
+
 ## 快速运行
 
 在本仓库根目录执行。构建需要 Git、C++ 编译器、Python 3 开发头文件和 `python3-config`、zlib，以及 SCons 或 uv。如果本机没有 SCons，脚本用 uv 在项目内准备 Python 3.11 和 SCons 4.5.2。gem5 用 PATH 上的 `python3-config` 选择嵌入式 Python，必要时可用环境变量 `PYTHON_CONFIG` 指定。回归脚本使用 Python 3.9 以上版本。
@@ -126,6 +128,16 @@ python3 tests/numa_owner_migration_faults.py
 ```
 
 ### 双路共享 Home 和 LLC 的 CXL.mem 实验
+
+在相同双路配置下运行 Black-Scholes、LU、Radix 和 Jacobi 的步骤如下。完整实验包含 148 组计量和 12 组关闭跟踪的对照。设备写入使用独立缓冲区，直接读取应用数组的实验逐笔验证 CPU 写入版本。
+
+```bash
+JOBS=6 ./tools/build riscv
+python3 tests/unified_bench.py --jobs 6
+python3 tests/unified_bench_check_faults.py
+python3 tests/unified_bench_faults.py
+python3 tests/unified_bench_shared_faults.py
+```
 
 [验证报告和完整复现步骤](results/numa-unified.md)涵盖设备 BI、脏共享、迁移交接、LR/SC、共享 LLC 冲突和功能读写。[逐行记录](results/numa-unified-lines.csv)保留了主机交接、设备部分写和预留失效的时序与数据。
 
