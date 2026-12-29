@@ -10,7 +10,17 @@
 
 使用双 Socket、每路 4 核并同时访问普通 DRAM 与 CXL.mem 时，请从[双路统一配置与验证报告](results/numa-unified.md)开始。
 
-最新的[服务器缓存与持续设备读实验](results/numa-server.md)比较了两档工作集、DRAM 和 CXL.mem 放置、XOR 及三种迁移策略。可下载[离线交互报告](results/numa-server.html)切换负载并查看冷读校准结果。复现入口为 `VARIANT=opt ./tools/build riscv` 和 `python3 tests/server.py --opt --jobs 4`。
+双路服务器入口支持[可配置的 CXL.mem 设备和自动校准](results/numa-device.md)。用一份 [JSON](configs/devices/balanced.json) 设置容量、链路与读写延迟、读写带宽上限、队列深度、调度、最大在途量和设备 DMA。默认使用 Owned、线性索引、不迁移。下载[交互报告](results/numa-device.html)可对比三档设备的四项应用、冷读与饱和带宽。
+
+```bash
+VARIANT=opt JOBS=4 ./tools/build riscv
+./tools/cxl-device run --device-profile configs/devices/balanced.json --benchmark lu
+./tools/cxl-device calibrate --device-profile configs/devices/balanced.json \
+    --read-ns 320 --write-ns 245 --read-gbs 9 --write-gbs 6 --output .build/profile/fitted.json
+./tools/cxl-device validate --sweep --jobs 4
+```
+
+示例校准使用人为指定的目标。读延迟取同路 O3 冷读，写延迟取主机写回最快确认，带宽由独立的设备控制器和 DDR 压力测试测量。原有的[服务器缓存与持续设备读实验](results/numa-server.md)仍可用 `python3 tests/server.py --opt --jobs 4` 复现。该入口不启用新控制器。
 
 此前的小缓存实验覆盖侧带读写与短时共享访问，详见[四个多线程基准的性能和一致性结果](results/numa-unified-bench.md)及[离线交互报告](results/numa-unified-bench.html)。
 
