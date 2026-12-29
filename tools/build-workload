@@ -37,11 +37,11 @@ case "${1:-coherence}" in
         exec "${cc[@]}" "tests/cpu/$test_name.c" -o ".build/$test_name-rv64" ;;
     lu|radix|blackscholes|jacobi|tier-lu|tier-radix|tier-blackscholes|tier-jacobi|\
     clean-lu|clean-radix|clean-blackscholes|clean-jacobi|numa-lu|numa-radix|numa-blackscholes|numa-jacobi|\
-    server-lu|server-radix|server-blackscholes|server-jacobi|server-probe|server-profile)
+    server-lu|server-radix|server-blackscholes|server-jacobi|server-probe|server-profile|server-p1|server-loaded|server-p1stream)
         kernel=${1#*-}
         if [[ "$1" == server-* ]]; then
             cc+=(-DSERVER_BENCH -DTIER_CLEAN)
-            if [[ "$kernel" == probe || "$kernel" == profile ]]; then
+            if [[ "$kernel" == probe || "$kernel" == profile || "$kernel" == p1 || "$kernel" == loaded || "$kernel" == p1stream ]]; then
                 cc+=(-DSERVER_PROBE)
             fi
         elif [[ "$1" == numa-* ]]; then

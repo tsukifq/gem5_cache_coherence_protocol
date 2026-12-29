@@ -179,7 +179,19 @@ def verify(j):
     assert load_profile(j.folder / "device.json") == j.profile
     a, b, stats, final = stats_for(j)
     q = audit(j, a, b, stats, final)
-    if j.case == "profile":
+    if j.case == "p1stream":
+        from p1_stream import probe
+
+        data = probe(j, a, b, stats)
+    elif j.case == "loaded":
+        from p1_loaded import probe
+
+        data = probe(j, a, b, stats)
+    elif j.case == "p1":
+        from p1_cpu import probe
+
+        data = probe(j, a, b, stats)
+    elif j.case == "profile":
         data = pressure_probe(j, a, b, stats)
         if j.passes != 7:
             data.update(ack_stats(j))
@@ -194,7 +206,7 @@ def verify(j):
             assert data["dma_span_pct"] > 95
         if not j.forward:
             assert not data["forwarded_total"]
-    if j.case not in ("probe", "profile") and j.policy == "owned":
+    if j.case in s.CASES and j.policy == "owned":
         assert data["home_Adopted_total"] == 0
     if j.pool == "dram1":
         assert q["q_accept_total"] == 0
